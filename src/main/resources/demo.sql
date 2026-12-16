@@ -2,7 +2,8 @@ INSERT INTO activity VALUES (1,'2025-01-01','2099-01-01',10,3,30,300,1000,20);
 INSERT INTO activity_pool VALUES (1,10,'TABLE'),(1,20,'BINARY');
 INSERT INTO pool_rule VALUES (1,1,'BLACKLIST',0,NULL),(1,2,'MIN_POINTS',0,NULL),
  (1,3,'POINTS_POOL',100,20),(1,4,'DEFAULT',0,10);
-INSERT INTO award VALUES (1,'1 积分',1),(2,'5 积分',5),(3,'100 积分',100);
+INSERT INTO award VALUES (1,'1 积分','CREDIT','{"amount":1}'),
+ (2,'5 积分','CREDIT','{"amount":5}'),(3,'100 积分','CREDIT','{"amount":100}');
 INSERT INTO activity_award VALUES (101,1,1,-1,-1,NULL),(102,1,2,500,500,2),(103,1,3,10,10,1);
 INSERT INTO pool_award VALUES (1,10,102,95),(1,10,103,5),(1,20,102,75),(1,20,103,25);
 INSERT INTO rule_node VALUES (1,1,'UNLOCK',2,2,3),(1,2,'STOCK',0,NULL,3),(1,3,'FALLBACK',101,NULL,NULL);

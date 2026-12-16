@@ -1,5 +1,8 @@
 package io.growth.infra;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.growth.domain.*;
 import io.growth.domain.Campaign.*;
 
@@ -13,11 +16,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public class Catalog implements io.growth.application.Campaigns {
     private final JdbcTemplate sql;
     private final Stock stock;
+    private final ObjectMapper mapper;
     private final Map<Long, Campaign> cache = new ConcurrentHashMap<>();
 
-    public Catalog(Shards shards, Stock stock) {
+    public Catalog(Shards shards, Stock stock, ObjectMapper mapper) {
         this.sql = shards.sql(0);
         this.stock = stock;
+        this.mapper = mapper;
     }
 
     public Campaign get(long id) {
@@ -32,9 +37,10 @@ public class Catalog implements io.growth.application.Campaigns {
         Row row = Objects.requireNonNull(rows.get(key), "missing node " + key);
         Node node =
                 switch (row.kind) {
-                    case "UNLOCK" ->
+                    case "UNLOCK", "DAILY_UNLOCK" ->
                             new Unlock(
                                     Math.toIntExact(row.argument),
+                                    row.kind.equals("DAILY_UNLOCK"),
                                     compile(row.pass, rows, path, unlimited),
                                     compile(row.fail, rows, path, unlimited));
                     case "STOCK" -> new Reserve(compile(row.fail, rows, path, unlimited));
@@ -47,6 +53,34 @@ public class Catalog implements io.growth.application.Campaigns {
                 };
         path.remove(key);
         return node;
+    }
+
+    private long number(JsonNode config, String key) {
+        JsonNode value = config.path(key);
+        if (!value.isIntegralNumber() || !value.canConvertToLong())
+            throw new IllegalArgumentException("invalid reward parameter " + key);
+        return value.longValue();
+    }
+
+    private Reward parseReward(String typeName, String json) {
+        try {
+            Reward.Type type = Reward.Type.valueOf(typeName);
+            JsonNode config = mapper.readTree(json);
+            if (type == Reward.Type.CREDIT && config.size() == 2)
+                return new Reward(type, number(config, "min"), number(config, "max"));
+            if (config.size() != 1) throw new IllegalArgumentException("invalid reward config");
+            String key = switch (type) {
+                case CREDIT -> "amount";
+                case COUPON -> "couponId";
+                case MEMBER -> "days";
+                case TICKET -> "count";
+                case PHYSICAL -> "skuId";
+            };
+            long value = number(config, key);
+            return new Reward(type, value, value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("invalid reward JSON", e);
+        }
     }
 
     private Campaign load(long id) {
@@ -75,22 +109,26 @@ public class Catalog implements io.growth.application.Campaigns {
         Map<Long, Prize> prizes = new HashMap<>();
         sql.query(
                 """
-                select p.id,a.title,a.credits,p.initial_stock,p.remaining,p.root_node
+                select p.id,a.title,a.award_type,a.award_config,p.initial_stock,p.remaining,p.root_node
                 from activity_award p join award a on a.id=p.award_id where p.activity_id=?
                 """,
                 rs -> {
                     long pid = rs.getLong(1);
-                    int count = rs.getInt(4);
+                    int count = rs.getInt("initial_stock");
+                    Reward reward = parseReward(rs.getString("award_type"), rs.getString("award_config"));
+                    if (count < -1 || (count == -1 && (reward.type() != Reward.Type.CREDIT
+                            || rs.getObject("root_node") != null)))
+                        throw new IllegalArgumentException("invalid unlimited reward " + pid);
                     Node root =
                             unlimited.contains(pid)
                                     ? new Consolation(pid)
                                     : compile(
-                                            rs.getObject(6, Long.class),
+                                            rs.getObject("root_node", Long.class),
                                             nodes,
                                             new HashSet<>(),
                                             unlimited);
-                    prizes.put(pid, new Prize(pid, rs.getString(2), rs.getInt(3), count, root));
-                    if (count >= 0) stock.prepare(pid, rs.getInt(5));
+                    prizes.put(pid, new Prize(pid, rs.getString("title"), reward, count, root));
+                    if (count >= 0) stock.prepare(pid, rs.getInt("remaining"));
                 },
                 id);
         Map<Long, Lottery> pools = new HashMap<>();

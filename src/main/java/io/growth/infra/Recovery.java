@@ -102,6 +102,8 @@ public class Recovery {
                     """
                     update outbox set sent=false where sent=true and retry_at<=?
                     and not exists (select 1 from ledger where ledger.event_id=outbox.event_id)
+                    and not exists (select 1 from award_record r
+                                    where r.event_id=outbox.event_id and r.status<>'PENDING')
                     """,
                     System.currentTimeMillis());
         }

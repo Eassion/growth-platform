@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS pool_rule (
  FOREIGN KEY(activity_id,pool_id) REFERENCES activity_pool(activity_id,pool_id)
 );
 CREATE TABLE IF NOT EXISTS award (
- id BIGINT PRIMARY KEY, title VARCHAR(100) NOT NULL, credits INT NOT NULL
+ id BIGINT PRIMARY KEY, title VARCHAR(100) NOT NULL,
+ award_type VARCHAR(16) NOT NULL, award_config VARCHAR(512) NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activity_award (
  id BIGINT PRIMARY KEY, activity_id BIGINT NOT NULL, award_id BIGINT NOT NULL,

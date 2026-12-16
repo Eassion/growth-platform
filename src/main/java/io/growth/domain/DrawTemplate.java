@@ -7,9 +7,9 @@ import java.time.Instant;
 public abstract class DrawTemplate {
     public record Request(String user, long activity, String requestId) {}
 
-    public record Order(String id, long pool, long candidate, int completed, Long result) {}
+    public record Order(String id, long pool, long candidate, int completed, int dayDrawNo, Long result) {}
 
-    public record Result(String orderId, long pool, long prize, String title) {}
+    public record Result(String orderId, long pool, long prize, String title, Reward.Type awardType) {}
 
     protected abstract Campaign campaign(long activity);
 
@@ -32,9 +32,10 @@ public abstract class DrawTemplate {
                             .root()
                             .decide(
                                     new Decision(
-                                            order.candidate, order.completed, order.id, stock()));
+                                            order.candidate, order.completed, order.dayDrawNo, order.id, stock()));
             winner = finish(request, order, activity.prizes().get(selected));
         }
-        return new Result(order.id, order.pool, winner, activity.prizes().get(winner).title());
+        Prize prize = activity.prizes().get(winner);
+        return new Result(order.id, order.pool, winner, prize.title(), prize.reward().type());
     }
 }

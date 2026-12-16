@@ -2,6 +2,8 @@
 
 需要 Java 17、MySQL 8、Redis 5 及以上、RabbitMQ 和 ZooKeeper。使用独立测试实例和独立队列命名空间，避免连接共享业务数据。应用在启动时建表，账号需要在指定库拥有建表、索引、外键及读写权限。
 
+旧版本数据库请先执行[升级步骤](rewards.md)。
+
 ## 联调测试
 
 在空的测试实例预建三个库，名称与 live 演示库隔离。
@@ -27,7 +29,7 @@ mvn -s maven-settings.xml -B package
 Remove-Item Env:GROWTH_IT
 ```
 
-如 Redis 要求密码，配置 SPRING_DATA_REDIS_PASSWORD。测试按随机前缀隔离 Redis 和队列，在测试库保留流水，适合一次性实例。确认 Maven 总计 13 项、跳过 0 项。没有设置 GROWTH_IT 时默认执行 12 项并跳过外部集成测试。MySQL 会话使用 UTC+08:00，空白实例无需预装命名时区表。
+如 Redis 要求密码，配置 SPRING_DATA_REDIS_PASSWORD。测试按随机前缀隔离 Redis 和队列，在测试库保留流水，适合一次性实例。确认 Maven 总计 15 项、跳过 0 项。没有设置 GROWTH_IT 时默认执行 14 项并跳过外部集成测试。MySQL 会话使用 UTC+08:00，空白实例无需预装命名时区表。
 
 ## 启动 live 演示
 
@@ -38,6 +40,10 @@ Remove-Item Env:GROWTH_IT
 ```text
 SET {growth}:left:102 500 NX
 SET {growth}:left:103 10 NX
+SET {growth}:left:202 100 NX
+SET {growth}:left:302 100 NX
+SET {growth}:left:303 50 NX
+SET {growth}:left:304 5 NX
 ```
 
 在 zkCli 中创建动态配置节点。值为单实例每秒许可数，0 代表暂停新抽奖请求。
@@ -62,7 +68,8 @@ java -jar target/growth-platform-2.0.0.jar --spring.profiles.active=live
 ```sql
 SELECT o.event_id, o.kind, o.attempts, o.sent, o.retry_at
 FROM outbox o LEFT JOIN ledger l ON l.event_id = o.event_id
-WHERE l.event_id IS NULL ORDER BY o.retry_at LIMIT 100;
+LEFT JOIN award_record r ON r.event_id = o.event_id
+WHERE l.event_id IS NULL AND (r.event_id IS NULL OR r.status = 'PENDING') ORDER BY o.retry_at LIMIT 100;
 ```
 
 在公共库核对所有有限库存。等待同步队列清空后，镜像扣减与同步凭据数应一致。进一步按活动奖品 ID 汇总八张抽奖订单表的 result_id，对齐最终中奖数。

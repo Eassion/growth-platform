@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.*;
 public interface Orders {
     @Select(
             """
-            select id, pool_id, candidate, completed_before, result_id from draw_order_SUFFIX
+            select id, pool_id, candidate, completed_before, day_draw_no, result_id from draw_order_SUFFIX
             where user_id=#{user} and activity_id=#{activity} and request_id=#{request}
             """)
     Order find(String user, long activity, String request);
@@ -16,8 +16,8 @@ public interface Orders {
     @Insert(
             """
 insert into draw_order_SUFFIX
-(id,user_id,activity_id,request_id,pool_id,candidate,completed_before,created_at)
-values(#{order.id},#{user},#{activity},#{request},#{order.pool},#{order.candidate},#{order.completed},#{now})
+(id,user_id,activity_id,request_id,pool_id,candidate,completed_before,day_draw_no,created_at)
+values(#{order.id},#{user},#{activity},#{request},#{order.pool},#{order.candidate},#{order.completed},#{order.dayDrawNo},#{now})
 """)
     void insert(Order order, String user, long activity, String request, long now);
 

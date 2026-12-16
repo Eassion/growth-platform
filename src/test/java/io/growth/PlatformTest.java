@@ -65,10 +65,10 @@ class PlatformTest {
         LocalStock inventory = new LocalStock();
         inventory.prepare(103, 1);
         var node = c.prizes().get(103L).root();
-        assertEquals(101, node.decide(new Campaign.Decision(103, 1, "a", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, "b", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, "b", inventory)));
-        assertEquals(101, node.decide(new Campaign.Decision(103, 3, "c", inventory)));
+        assertEquals(101, node.decide(new Campaign.Decision(103, 1, 1, "a", inventory)));
+        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
+        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
+        assertEquals(101, node.decide(new Campaign.Decision(103, 3, 1, "c", inventory)));
     }
 
     void fund(String user) {
@@ -325,6 +325,86 @@ class PlatformTest {
         db.update("insert into activity_award values(901,9,1,10,10,1)");
         db.update("insert into rule_node values(9,1,'UNLOCK',2,1,1)");
         assertThrows(IllegalArgumentException.class, () -> catalog.get(9));
+    }
+
+    @Test
+    void dailyUnlockUsesThePersistedOrdinalEvenOnRecovery() throws Exception {
+        String user = "daily";
+        Campaign campaign = catalog.get(2);
+        accounts.earn(user, campaign, "", false);
+        recovery.publish();
+        accounts.earn(user, campaign, "pack", true);
+        accounts.earn(user, campaign, "extra", true);
+        recovery.publish();
+        Instant first = Instant.parse("2026-01-01T15:59:00Z");
+        for (int n = 1; n <= 4; n++) {
+            Order order = accounts.claim(user, campaign, "r"+n, first.plusSeconds(n == 4 ? 60 : n));
+            assertEquals(n == 4 ? 1 : n, order.dayDrawNo());
+        }
+        // Revisit the third order after midnight and out of order.
+        Result third = draws.draw(new Request(user, 2, "r3"));
+        assertEquals(202, third.prize());
+        assertEquals(third, draws.draw(new Request(user, 2, "r3")));
+        assertEquals("PENDING", accounts.award(user, 2, third.orderId()).status());
+        for (int n : List.of(1, 2, 4))
+            assertEquals(201, draws.draw(new Request(user, 2, "r"+n)).prize());
+        recovery.publish();
+        assertEquals(new Accounts.Balance(3, 2, 4, 4), accounts.balance(user, 2));
+        String suffix = "/awards/" + third.orderId();
+        http.perform(get("/activities/2/users/daily" + suffix))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ISSUED"))
+                .andExpect(jsonPath("$.type").value("COUPON")).andExpect(jsonPath("$.value").value(1001));
+        http.perform(get("/activities/2/users/other" + suffix)).andExpect(status().isNotFound());
+        var empty = new LocalStock();
+        empty.prepare(202, 0);
+        assertEquals(201, campaign.prizes().get(202L).root()
+                .decide(new Campaign.Decision(202, 9, 3, "empty", empty)));
+    }
+
+    @Test
+    void rewardSnapshotAndReplayedDelivery() {
+        var db = shards.sql(0);
+        for (int awardId : List.of(5, 6, 7, 8)) {
+            long id = 5000 + awardId;
+            String user = "reward" + id;
+            db.update("insert into activity select ?,opens_at,closes_at,point_cost,ticket_pack,daily_limit,"
+                    + "monthly_limit,total_limit,checkin_points from activity where id=1", id);
+            db.update("insert into activity_pool values(?,1,'TABLE')", id);
+            db.update("insert into pool_rule values(?,1,'BLACKLIST',0,null),(?,2,'DEFAULT',0,1)",id,id);
+            db.update("insert into activity_award values(?,?,?,2,2,1),(?,?,1,-1,-1,null)",id,id,awardId,-id,id);
+            db.update("insert into rule_node values(?,1,'STOCK',0,null,2),(?,2,'FALLBACK',?,null,null)",id,id,-id);
+            db.update("insert into pool_award values(?,1,?,1)",id,id);
+            var campaign = catalog.get(id);
+            accounts.earn(user, campaign, "", false);
+            recovery.publish();
+            accounts.earn(user, campaign, "pay", true);
+            recovery.publish();
+            var order = draws.draw(new Request(user,id,"draw"));
+            var pending = accounts.award(user,id,order.orderId());
+            assertEquals("PENDING",pending.status());
+            recovery.publish();
+            var sql = shards.sql(Shards.locate(user).db());
+            Event event = sql.queryForObject("select * from outbox where event_id=?",
+                    Event::read,"AWARD-"+order.orderId());
+            String expires = "select expires_ms from membership where user_id=?";
+            long until = awardId == 7 ? sql.queryForObject(expires,Long.class,user) : 0;
+            accounts.consume(user,event);
+            var receipt = accounts.award(user,id,order.orderId());
+            assertEquals(pending.value(),receipt.value());
+            assertEquals(awardId == 8 ? "AWAITING_SHIPMENT" : "ISSUED", receipt.status());
+            var balance = accounts.balance(user,id);
+            assertEquals(awardId == 6 ? 4 : 2,balance.tickets());
+            assertEquals(awardId == 5 ? 10 + pending.value() : 10,balance.points());
+            if (awardId == 5) assertTrue(receipt.value() >= 1 && receipt.value() <= 10);
+            if (awardId == 7) {
+                assertTrue(until > System.currentTimeMillis() + Duration.ofDays(6).toMillis());
+                assertEquals(until,sql.queryForObject(expires,Long.class,user));
+            }
+            if (awardId == 8) assertEquals(2001,receipt.value());
+            sql.update("update outbox set retry_at=0 where event_id=?",event.id());
+            recovery.reconcile();
+            assertTrue(sql.queryForObject("select sent from outbox where event_id=?",Boolean.class,event.id()));
+        }
     }
 
     @Test

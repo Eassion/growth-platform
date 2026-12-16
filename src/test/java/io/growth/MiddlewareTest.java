@@ -199,6 +199,38 @@ class MiddlewareTest {
         jobs.publish();
         await().atMost(Duration.ofSeconds(20))
                 .until(() -> users.stream().allMatch(u -> accounts.balance(u, id).points() > 0));
+
+        // Full RabbitMQ round trip for a daily-gated coupon, including a duplicate delivery.
+        String buyer = name + "coupon";
+        int left = db.queryForObject("select remaining from activity_award where id=202", Integer.class);
+        redis.opsForValue().set(prefix + "left:202", Integer.toString(left));
+        var deal = catalog.get(2);
+        accounts.earn(buyer, deal, "", false);
+        jobs.publish();
+        await().until(() -> accounts.balance(buyer, 2).points() == 20);
+        accounts.earn(buyer, deal, "buy", true);
+        jobs.publish();
+        await().until(() -> accounts.balance(buyer, 2).tickets() == 3);
+        assertEquals(201, draws.draw(new Request(buyer, 2, "a")).prize());
+        assertEquals(201, draws.draw(new Request(buyer, 2, "b")).prize());
+        assertEquals(Integer.toString(left), redis.opsForValue().get(prefix + "left:202"));
+        var coupon = draws.draw(new Request(buyer, 2, "c"));
+        assertEquals(202, coupon.prize());
+        jobs.publish();
+        await().until(() -> accounts.award(buyer, 2, coupon.orderId()).status().equals("ISSUED"));
+        var buyerDb = shards.sql(Shards.locate(buyer).db());
+        Event grant = buyerDb.queryForObject("select * from outbox where event_id=?",
+                Event::read, "AWARD-" + coupon.orderId());
+        assertTrue(sender.send(grant).get(5, TimeUnit.SECONDS));
+        await().until(() -> accounts.balance(buyer, 2).points() == 12);
+        await().untilAsserted(() -> {
+            sync.flush();
+            assertEquals(left - 1, db.queryForObject(
+                    "select remaining from activity_award where id=202", Integer.class));
+        });
+        assertEquals(1, buyerDb.queryForObject(
+                "select count(*) from award_record where order_id=? and status='ISSUED'",
+                Integer.class, coupon.orderId()));
     }
 
     List<Result> parallel(List<Request> requests) throws Exception {

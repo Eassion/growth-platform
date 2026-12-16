@@ -16,3 +16,13 @@ CREATE TABLE IF NOT EXISTS ledger (
  kind VARCHAR(16) NOT NULL, points_delta INT NOT NULL, ticket_delta INT NOT NULL,
  created_at DATETIME NOT NULL, INDEX ix_user(user_id,created_at)
 );
+CREATE TABLE IF NOT EXISTS award_record (
+ event_id VARCHAR(100) PRIMARY KEY, order_id VARCHAR(36) NOT NULL UNIQUE,
+ user_id VARCHAR(64) NOT NULL, activity_id BIGINT NOT NULL, prize_id BIGINT NOT NULL,
+ title VARCHAR(100) NOT NULL, award_type VARCHAR(16) NOT NULL, award_value BIGINT NOT NULL,
+ status VARCHAR(24) NOT NULL, created_at DATETIME NOT NULL, processed_at DATETIME,
+ INDEX ix_rewards(user_id,activity_id,created_at)
+);
+CREATE TABLE IF NOT EXISTS membership (
+ user_id VARCHAR(64) PRIMARY KEY, expires_ms BIGINT NOT NULL
+);

@@ -33,6 +33,12 @@ public class GrowthController {
         return accounts.balance(valid(user), activity);
     }
 
+    @GetMapping("/awards/{order}")
+    public Accounts.Award award(@PathVariable long activity, @PathVariable String user,
+                                @PathVariable String order) {
+        return accounts.award(valid(user), activity, valid(order));
+    }
+
     @PostMapping("/checkin")
     public Map<String, String> checkin(@PathVariable long activity, @PathVariable String user) {
         return Map.of("event", accounts.earn(valid(user), catalog.get(activity), "", false));
@@ -62,7 +68,7 @@ public class GrowthController {
                     case "DEGRADED" -> 503;
                     case "RATE_LIMITED" -> 429;
                     case "INVALID_ID" -> 400;
-                    case "ACTIVITY_NOT_FOUND" -> 404;
+                    case "ACTIVITY_NOT_FOUND", "AWARD_NOT_FOUND" -> 404;
                     case "BLOCKED" -> 403;
                     default -> 409;
                 };

@@ -1,0 +1,19 @@
+INSERT INTO award VALUES
+ (4,'10 元优惠券','COUPON','{"couponId":1001}'),
+ (5,'随机积分','CREDIT','{"min":1,"max":10}'),
+ (6,'再抽 2 次','TICKET','{"count":2}'),
+ (7,'7 天会员','MEMBER','{"days":7}'),
+ (8,'纪念杯','PHYSICAL','{"skuId":2001}');
+INSERT INTO activity VALUES
+ (2,'2025-01-01','2099-01-01',10,3,30,300,1000,20),
+ (3,'2025-01-01','2099-01-01',10,3,30,300,1000,20);
+INSERT INTO activity_pool VALUES (2,10,'TABLE'),(3,10,'TABLE');
+INSERT INTO pool_rule VALUES (2,1,'BLACKLIST',0,NULL),(2,2,'DEFAULT',0,10),
+ (3,1,'BLACKLIST',0,NULL),(3,2,'DEFAULT',0,10);
+INSERT INTO activity_award VALUES (201,2,1,-1,-1,NULL),(202,2,4,100,100,1),
+ (301,3,5,-1,-1,NULL),(302,3,6,100,100,2),(303,3,7,50,50,2),(304,3,8,5,5,1);
+INSERT INTO pool_award VALUES (2,10,202,1),
+ (3,10,301,55),(3,10,302,25),(3,10,303,15),(3,10,304,5);
+INSERT INTO rule_node VALUES
+ (2,1,'DAILY_UNLOCK',3,2,3),(2,2,'STOCK',0,NULL,3),(2,3,'FALLBACK',201,NULL,NULL),
+ (3,1,'DAILY_UNLOCK',3,2,3),(3,2,'STOCK',0,NULL,3),(3,3,'FALLBACK',301,NULL,NULL);

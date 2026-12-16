@@ -20,7 +20,7 @@ public record Campaign(
         Map<Long, Prize> prizes) {
     public record Player(boolean blocked, long points, int completed) {}
 
-    public record Prize(long id, String title, int credits, int stock, Node root) {}
+    public record Prize(long id, String title, Reward reward, int stock, Node root) {}
 
     public interface Gate {
         Long select(Player player);
@@ -63,15 +63,19 @@ public record Campaign(
         void acknowledge(String order);
     }
 
-    public record Decision(long candidate, int completed, String order, Stock stock) {}
+    public record Decision(long candidate, int completed, int dayDrawNo, String order, Stock stock) {}
 
     public sealed interface Node permits Unlock, Reserve, Consolation {
         long decide(Decision ctx);
     }
 
-    public record Unlock(int minimum, Node pass, Node fail) implements Node {
+    public record Unlock(int minimum, boolean daily, Node pass, Node fail) implements Node {
+        public Unlock {
+            if (minimum < 1) throw new IllegalArgumentException("invalid unlock threshold");
+        }
         public long decide(Decision ctx) {
-            return (ctx.completed >= minimum ? pass : fail).decide(ctx);
+            int count = daily ? ctx.dayDrawNo : ctx.completed;
+            return (count >= minimum ? pass : fail).decide(ctx);
         }
     }
 

@@ -20,9 +20,11 @@ public class JdbcAccounts implements Accounts {
     private final JdbcTemplate sql;
     private final TransactionTemplate tx;
     private final Orders orders;
+    private final AwardDispatcher dispatcher;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
-    public JdbcAccounts(JdbcTemplate sql, TransactionTemplate tx, Orders orders) {
+    public JdbcAccounts(JdbcTemplate sql, TransactionTemplate tx, Orders orders, AwardDispatcher dispatcher) {
+        this.dispatcher = dispatcher;
         this.sql = sql;
         this.tx = tx;
         this.orders = orders;
@@ -178,6 +180,7 @@ public class JdbcAccounts implements Accounts {
                                     pool,
                                     campaign.pools().get(pool).draw(),
                                     quota.completed(),
+                                    daily + 1,
                                     null);
                     orders.insert(order, user, activity, request, now.toEpochMilli());
                     return order;
@@ -195,15 +198,26 @@ public class JdbcAccounts implements Accounts {
                                 + " activity_id=?",
                             user,
                             activity);
-                    enqueue(
-                            new Event(
-                                    "AWARD-" + order.id(),
-                                    user,
-                                    activity,
-                                    "AWARD",
-                                    prize.credits()));
+                    String id = "AWARD-" + order.id();
+                    long value = prize.reward().resolve();
+                    sql.update("""
+                            insert into award_record
+                            (event_id,order_id,user_id,activity_id,prize_id,title,award_type,award_value,status,created_at)
+                            values(?,?,?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP)
+                            """, id, order.id(), user, activity, prize.id(), prize.title(),
+                            prize.reward().type().name(), value);
+                    // Keep the original credits payload for existing readers. Other handlers use the snapshot.
+                    int credits = prize.reward().type() == Reward.Type.CREDIT ? Math.toIntExact(value) : 0;
+                    enqueue(new Event(id, user, activity, "AWARD", credits));
                     return prize.id();
                 });
+    }
+
+    @Routed
+    public Award award(String user, long activity, String order) {
+        Award result = dispatcher.find(user, activity, order);
+        require(result != null, "AWARD_NOT_FOUND");
+        return result;
     }
 
     @Routed
@@ -217,35 +231,20 @@ public class JdbcAccounts implements Accounts {
                                     Event::read,
                                     event.id());
                     require(event.equals(saved) && event.user().equals(user), "INVALID_EVENT");
-                    if (sql.queryForObject(
-                                    "select count(*) from ledger where event_id=?",
-                                    Integer.class,
-                                    event.id())
-                            > 0) return;
-                    int points =
-                            switch (event.kind()) {
-                                case "REBATE", "AWARD" -> event.amount();
-                                case "QUOTA" -> 0;
-                                default -> throw new Failure("UNKNOWN_EVENT");
-                            };
-                    int tickets = event.kind().equals("QUOTA") ? event.amount() : 0;
-                    sql.update(
-                            "insert into ledger values(?,?,?,?,?,?,CURRENT_TIMESTAMP)",
-                            event.id(),
-                            user,
-                            event.activity(),
-                            event.kind(),
-                            points,
-                            tickets);
-                    sql.update(
-                            "update outbox set sent=true,retry_at=? where event_id=?",
-                            Long.MAX_VALUE,
-                            event.id());
-                    int rows = event.kind().equals("QUOTA")
-                            ? sql.update("update account set tickets=tickets+? where user_id=? and activity_id=?",
-                                    tickets, user, event.activity())
-                            : sql.update("update wallet set points=points+? where user_id=?", points, user);
-                    require(rows == 1, "ACCOUNT_MISSING");
+                    // Includes credit receipts created before award_record was introduced.
+                    if (sql.queryForObject("select count(*) from ledger where event_id=?",
+                            Integer.class, event.id()) > 0) return;
+                    if (event.kind().equals("AWARD")) {
+                        dispatcher.dispatch(event);
+                    } else {
+                        switch (event.kind()) {
+                            case "REBATE" -> dispatcher.asset(event, event.amount(), 0);
+                            case "QUOTA" -> dispatcher.asset(event, 0, event.amount());
+                            default -> throw new Failure("UNKNOWN_EVENT");
+                        }
+                    }
+                    sql.update("update outbox set sent=true,retry_at=? where event_id=?",
+                            Long.MAX_VALUE, event.id());
                 });
     }
 }
