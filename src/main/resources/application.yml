@@ -1,0 +1,24 @@
+spring:
+  task:
+    scheduling:
+      pool:
+        size: 4
+  application:
+    name: growth
+  rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+server:
+  address: 127.0.0.1
+growth:
+  jdbc: "jdbc:h2:mem:growth_{db};MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+  username: sa
+  password: ""
+  demo: true
+  external: false
+  zk: ""
+  poll: 1000
+  namespace: growth
+  qps: 100

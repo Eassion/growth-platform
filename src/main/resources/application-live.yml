@@ -1,0 +1,8 @@
+growth:
+  # MySQL accepts the UTC offset even when its named time zone tables are empty.
+  jdbc: "jdbc:mysql://${MYSQL_HOST:127.0.0.1:3306}/growth_{db}?connectionTimeZone=%2B08:00&forceConnectionTimeZoneToSession=true"
+  username: ${MYSQL_USER:growth}
+  password: ${MYSQL_PASSWORD}
+  demo: ${GROWTH_DEMO:false}
+  external: true
+  zk: ${ZK_CONNECT:127.0.0.1:2181}

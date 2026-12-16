@@ -1,0 +1,51 @@
+# 用增玩法服务平台
+
+Java 17 · Spring Boot 3.4 · MyBatis · MySQL 8 · Redis · RabbitMQ · ZooKeeper
+
+围绕签到返积分、积分兑换次数、分层抽奖和异步发奖实现的模块化单体。活动直接管理奖池，奖池拥有独立权重，多个奖池共享活动奖品库存。项目参考 [big-market-dxw](https://github.com/dxw2544523082/big-market-dxw)，新版数据库独立初始化，未迁移旧数据。
+
+[数据库表结构](数据库表结构.md) · [架构与故障推演](docs/architecture.md) · [真实中间件联调](docs/live.md) · [测试记录](docs/verification.md) · [HTTP 压测与复盘](docs/benchmark.md)
+
+## 性能与一致性
+
+在本机 32 并发、每版 3 轮共 6,000 次 HTTP 抽奖的对比中，吞吐量从 262.2 增至 352.6 次/秒，HTTP 结束后等待全量积分到账的中位时间从 43.25 秒降至 8.68 秒。每轮 500 份限量奖、1,500 份兜底奖均已核对订单与入账流水。详见[压测口径与原始记录](docs/benchmark.md)。
+
+## 本地运行
+
+安装 JDK 17 或 21 和 Maven 3.9。默认使用三个 H2 内存库、本地库存和进程内投递，仍走真实事务、分片插件、规则树和补偿任务。重启清空数据。
+
+```shell
+mvn -s maven-settings.xml package
+java -jar target/growth-platform-2.0.0.jar
+```
+
+另开 PowerShell 执行 `./scripts/smoke.ps1`。脚本生成独立用户，签到后等积分到账，重复兑换、重复抽奖，检查事件、订单和最终余额。项目自带的 Maven 设置指向 HTTPS Maven Central，可按本地镜像情况省略。
+
+## HTTP 接口
+
+服务默认仅监听 127.0.0.1。路径前缀为 `/activities/1/users/alice`。用户 ID 和幂等键允许 1 到 64 位小写字母、数字、短横线或下划线。调用方在网络超时时应复用相同键。
+
+| 方法 | 相对路径 | 业务结果 |
+| --- | --- | --- |
+| POST | /checkin | 每用户每活动每个上海自然日返 20 积分，返回事件 ID |
+| POST | /exchange | 传 Idempotency-Key，扣 10 积分，异步发 3 次抽奖机会 |
+| POST | /draw | 传 Idempotency-Key，返回订单、奖池、活动奖品 ID 和标题 |
+| GET | 空 | 返回 points、tickets、used、completed |
+
+签到、兑换、发奖通过事件入账。收到事件 ID 后查询余额确认到账。抽奖接口返回的中奖结果先于积分发放。余额不足、次数耗尽和活动关闭返回 409，黑名单返回 403，限流返回 429，降级返回 503。
+
+## 演示活动
+
+[demo.sql](src/main/resources/demo.sql) 的活动 1 每日可抽 30 次、每月 300 次、累计 1000 次。账户余额满 100 积分进入二分奖池，其他用户进入查表奖池。5 积分奖和 100 积分奖共享各自的活动库存。100 积分奖要求此前完成两次抽奖，未解锁或库存不足时发 1 积分。中奖判断使用扣次事务中的快照。
+
+## 阅读顺序
+
+1. [抽奖模板](src/main/java/io/growth/domain/DrawTemplate.java) 固定受理、决策、结算顺序。
+2. [活动模型](src/main/java/io/growth/domain/Campaign.java) 与 [概率算法](src/main/java/io/growth/domain/Lottery.java) 只依赖 JDK。
+3. [账户事务](src/main/java/io/growth/infra/JdbcAccounts.java) 和 [分片组件](src/main/java/io/growth/infra/Shards.java) 管理写入边界。
+4. [恢复任务](src/main/java/io/growth/infra/Recovery.java)、[消息投递](src/main/java/io/growth/infra/Delivery.java) 与 [库存同步](src/main/java/io/growth/infra/StockSync.java) 处理异步一致性。
+5. [本地测试](src/test/java/io/growth/PlatformTest.java) 和 [中间件测试](src/test/java/io/growth/MiddlewareTest.java) 提供可执行的故障样例。
+
+## 使用边界
+
+这是可运行的面试项目。用户身份由 URL 模拟，奖品实际入账为平台积分。对公网开放前需要接入认证、活动管理权限和审计。当前未接入真实流量，无法据此声称 MAU 增长或生产级吞吐。
