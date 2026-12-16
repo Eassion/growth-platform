@@ -23,7 +23,7 @@ def shard(user):
 
 def seed(db, cache, activity, count, units):
     meta = db[0]
-    meta.execute("insert into activity values(%s,'2025-01-01','2099-01-01',10,3,30,300,1000,20)", activity)
+    meta.execute("insert into activity values(%s,'2025-01-01','2099-01-01',10,3,30,300,1000)", activity)
     meta.execute("insert into activity_pool values(%s,1,'TABLE')", activity)
     meta.execute("insert into pool_rule values(%s,1,'BLACKLIST',0,null),(%s,2,'DEFAULT',0,1)",
                  (activity, activity))

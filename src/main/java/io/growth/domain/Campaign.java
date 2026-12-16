@@ -14,11 +14,10 @@ public record Campaign(
         int daily,
         int monthly,
         int lifetime,
-        int rebate,
         List<Gate> chain,
         Map<Long, Lottery> pools,
         Map<Long, Prize> prizes) {
-    public record Player(boolean blocked, long points, int completed) {}
+    public record Player(boolean blocked, long points) {}
 
     public record Prize(long id, String title, Reward reward, int stock, Node root) {}
 

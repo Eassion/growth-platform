@@ -1,6 +1,8 @@
 package io.growth.api;
 
-import io.growth.application.*;
+import io.growth.activity.*;
+import io.growth.behavior.BehaviorRewards;
+import io.growth.wallet.PointsWallet;
 import io.growth.domain.*;
 import io.growth.domain.DrawTemplate.*;
 import io.growth.infra.*;
@@ -11,13 +13,18 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/activities/{activity}/users/{user}")
 public class GrowthController {
     private final Accounts accounts;
     private final DrawService draws;
-    private final Catalog catalog;
+    private static final String ACTIVITY = "/activities/{activity}/users/{user}";
+    private final BehaviorRewards rewards;
+    private final PointsWallet wallets;
+    private final Campaigns catalog;
 
-    public GrowthController(Accounts accounts, DrawService draws, Catalog catalog) {
+    public GrowthController(Accounts accounts, DrawService draws, Campaigns catalog,
+                            BehaviorRewards rewards, PointsWallet wallets) {
+        this.rewards = rewards;
+        this.wallets = wallets;
         this.accounts = accounts;
         this.draws = draws;
         this.catalog = catalog;
@@ -28,32 +35,37 @@ public class GrowthController {
         return id;
     }
 
-    @GetMapping
+    @GetMapping(ACTIVITY)
     public Accounts.Balance balance(@PathVariable long activity, @PathVariable String user) {
         return accounts.balance(valid(user), activity);
     }
 
-    @GetMapping("/awards/{order}")
+    @GetMapping(ACTIVITY + "/awards/{order}")
     public Accounts.Award award(@PathVariable long activity, @PathVariable String user,
                                 @PathVariable String order) {
         return accounts.award(valid(user), activity, valid(order));
     }
 
-    @PostMapping("/checkin")
-    public Map<String, String> checkin(@PathVariable long activity, @PathVariable String user) {
-        return Map.of("event", accounts.earn(valid(user), catalog.get(activity), "", false));
+    @GetMapping("/users/{user}/wallet")
+    public Map<String, Long> wallet(@PathVariable String user) {
+        return Map.of("points", wallets.balance(valid(user)));
     }
 
-    @PostMapping("/exchange")
+    @PostMapping("/users/{user}/checkin")
+    public Map<String, String> checkin(@PathVariable String user) {
+        return Map.of("event", rewards.checkin(valid(user)));
+    }
+
+    @PostMapping(ACTIVITY + "/exchange")
     public Map<String, String> exchange(
             @PathVariable long activity,
             @PathVariable String user,
             @RequestHeader("Idempotency-Key") String key) {
-        return Map.of("event", accounts.earn(valid(user), catalog.get(activity), valid(key), true));
+        return Map.of("event", accounts.exchange(valid(user), catalog.get(activity), valid(key)));
     }
 
     @TrafficGuard
-    @PostMapping("/draw")
+    @PostMapping(ACTIVITY + "/draw")
     public Result draw(
             @PathVariable long activity,
             @PathVariable String user,

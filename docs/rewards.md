@@ -35,5 +35,5 @@
 
 1. 停止接收新业务，旧服务保持运行至八张订单表均无 result_id 为空的行，所有旧 outbox 事件均已在 ledger 入账，库存延迟队列已清空。停止旧服务。
 2. 在 growth_0 执行 [upgrade-awards.sql](../scripts/upgrade-awards.sql)，保留原积分金额。在 growth_1、growth_2 各执行一次 [upgrade-orders.sql](../scripts/upgrade-orders.sql)。
-3. 启动新服务自动创建 award_record 与 membership。历史订单保持原结果，旧订单缺失的当日序号记 0，不补造历史发奖快照。
+3. 先完成[行为模块升级](live.md)中的配置库和用户库变更，再启动新服务自动创建 award_record 与 membership。历史订单保持原结果，旧订单缺失的当日序号记 0，不补造历史发奖快照。
 4. 已有库不会自动导入演示数据。若为隔离演示库且 ID 未被占用，可另行导入 rewards-demo.sql。首次开放新活动前按[联调手册](live.md)初始化对应的 Redis 库存。不要重置已售出的库存。

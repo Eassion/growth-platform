@@ -13,7 +13,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Component
-public class Catalog implements io.growth.application.Campaigns {
+public class Catalog implements io.growth.activity.Campaigns {
     private final JdbcTemplate sql;
     private final Stock stock;
     private final ObjectMapper mapper;
@@ -181,7 +181,6 @@ select prize_id,weight from pool_award where activity_id=? and pool_id=? order b
                                 r.getInt("daily_limit"),
                                 r.getInt("monthly_limit"),
                                 r.getInt("total_limit"),
-                                r.getInt("checkin_points"),
                                 List.copyOf(chain),
                                 Map.copyOf(pools),
                                 Map.copyOf(prizes)),

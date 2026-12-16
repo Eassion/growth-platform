@@ -6,6 +6,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import io.growth.application.*;
+import io.growth.activity.*;
+import io.growth.behavior.BehaviorRewards;
+import io.growth.wallet.PointsWallet;
 import io.growth.domain.*;
 import io.growth.domain.DrawTemplate.*;
 import io.growth.infra.*;
@@ -56,6 +59,8 @@ class MiddlewareTest {
     @Autowired StringRedisTemplate redis;
     @Autowired MockMvc http;
     @Autowired Accounts accounts;
+    @Autowired BehaviorRewards rewards;
+    @Autowired PointsWallet wallets;
     @Autowired Recovery jobs;
     @Autowired DrawService draws;
     @Autowired Shards shards;
@@ -97,10 +102,19 @@ class MiddlewareTest {
                                             .andExpect(status().isServiceUnavailable()));
         }
 
-        accounts.earn(user, activity, "", false);
+        var signers = Executors.newFixedThreadPool(8);
+        try {
+            Callable<String> checkin = () -> rewards.checkin(user);
+            Set<String> receipts = new HashSet<>();
+            for (var result : signers.invokeAll(Collections.nCopies(24, checkin)))
+                receipts.add(result.get());
+            assertEquals(1, receipts.size());
+        } finally {
+            signers.shutdownNow();
+        }
         jobs.publish();
-        await().until(() -> accounts.balance(user, 1).points() == 20);
-        accounts.earn(user, activity, "pay", true);
+        await().until(() -> wallets.balance(user) == 20);
+        accounts.exchange(user, activity, "pay");
         jobs.publish();
         await().until(() -> accounts.balance(user, 1).tickets() == 3);
         var request = new Request(user, 1, "same");
@@ -116,10 +130,8 @@ class MiddlewareTest {
         await().during(Duration.ofMillis(500))
                 .until(
                         () ->
-                                accounts.balance(user, 1)
-                                        .equals(
-                                                new Accounts.Balance(
-                                                        10 + award.amount(), 2, 1, 1)));
+                                wallets.balance(user) == 10 + award.amount()
+                                && accounts.balance(user, 1).equals(new Accounts.Balance(2, 1, 1)));
 
         // Two tickets remain. Different keys must compete for them, not replay an old order.
         var pool = Executors.newFixedThreadPool(12);
@@ -147,7 +159,7 @@ class MiddlewareTest {
         var db = shards.sql(0);
         db.update(
                 "insert into activity select"
-                    + " ?,opens_at,closes_at,point_cost,ticket_pack,daily_limit,monthly_limit,total_limit,checkin_points"
+                    + " ?,opens_at,closes_at,point_cost,ticket_pack,daily_limit,monthly_limit,total_limit"
                     + " from activity where id=1",
                 id);
         db.update("insert into activity_pool values(?,1,'BINARY')", id);
@@ -198,17 +210,17 @@ class MiddlewareTest {
                         "select count(*) from stock_receipt where prize_id=?", Integer.class, id));
         jobs.publish();
         await().atMost(Duration.ofSeconds(20))
-                .until(() -> users.stream().allMatch(u -> accounts.balance(u, id).points() > 0));
+                .until(() -> users.stream().allMatch(u -> wallets.balance(u) > 0));
 
         // Full RabbitMQ round trip for a daily-gated coupon, including a duplicate delivery.
         String buyer = name + "coupon";
         int left = db.queryForObject("select remaining from activity_award where id=202", Integer.class);
         redis.opsForValue().set(prefix + "left:202", Integer.toString(left));
         var deal = catalog.get(2);
-        accounts.earn(buyer, deal, "", false);
+        rewards.checkin(buyer);
         jobs.publish();
-        await().until(() -> accounts.balance(buyer, 2).points() == 20);
-        accounts.earn(buyer, deal, "buy", true);
+        await().until(() -> wallets.balance(buyer) == 20);
+        accounts.exchange(buyer, deal, "buy");
         jobs.publish();
         await().until(() -> accounts.balance(buyer, 2).tickets() == 3);
         assertEquals(201, draws.draw(new Request(buyer, 2, "a")).prize());
@@ -222,7 +234,7 @@ class MiddlewareTest {
         Event grant = buyerDb.queryForObject("select * from outbox where event_id=?",
                 Event::read, "AWARD-" + coupon.orderId());
         assertTrue(sender.send(grant).get(5, TimeUnit.SECONDS));
-        await().until(() -> accounts.balance(buyer, 2).points() == 12);
+        await().until(() -> wallets.balance(buyer) == 12);
         await().untilAsserted(() -> {
             sync.flush();
             assertEquals(left - 1, db.queryForObject(

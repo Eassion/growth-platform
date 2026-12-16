@@ -2,7 +2,9 @@ package io.growth.infra;
 
 import static io.growth.domain.Failure.require;
 
-import io.growth.application.*;
+import io.growth.activity.Accounts;
+import io.growth.application.Event;
+import io.growth.wallet.PointsWallet;
 import io.growth.domain.*;
 import io.growth.domain.Campaign.*;
 import io.growth.domain.DrawTemplate.*;
@@ -20,108 +22,46 @@ public class JdbcAccounts implements Accounts {
     private final JdbcTemplate sql;
     private final TransactionTemplate tx;
     private final Orders orders;
+    private final PointsWallet wallets;
+    private final Event.Outbox events;
     private final AwardDispatcher dispatcher;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
-    public JdbcAccounts(JdbcTemplate sql, TransactionTemplate tx, Orders orders, AwardDispatcher dispatcher) {
+    public JdbcAccounts(JdbcTemplate sql, TransactionTemplate tx, Orders orders,
+                        AwardDispatcher dispatcher, PointsWallet wallets, Event.Outbox events) {
+        this.wallets = wallets;
+        this.events = events;
         this.dispatcher = dispatcher;
         this.sql = sql;
         this.tx = tx;
         this.orders = orders;
     }
 
-    // Only check-in and exchange can open accounts.
-    private Player openAndLock(String user, long activity) {
-        sql.update(
-                "insert into wallet values(?,0,false) on duplicate key update user_id=user_id",
-                user);
-        Player wallet = lockWallet(user);
-        sql.update(
-                "insert ignore into account values(?,?,0,0,0,CURRENT_DATE,0,'0000-00',0)",
-                user,
-                activity);
-        return wallet;
-    }
-
     @Routed
     public Balance balance(String user, long activity) {
-        return sql.query(
-                """
-                select w.points,a.tickets,a.used_total,a.completed from wallet w left join account a
-                on w.user_id=a.user_id and a.activity_id=? where w.user_id=?
-                """,
-                rs ->
-                        rs.next()
-                                ? new Balance(
-                                        rs.getLong(1), rs.getInt(2), rs.getInt(3), rs.getInt(4))
-                                : new Balance(0, 0, 0, 0),
-                activity,
-                user);
-    }
-
-    private String key(String user, long activity, String kind, String request) {
-        String input = user + ":" + activity + ":" + kind + ":" + request;
-        return kind + "-" + UUID.nameUUIDFromBytes(input.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private void enqueue(Event event) {
-        sql.update(
-                "insert into outbox values(?,?,?,?,?,false,0,0)",
-                event.id(),
-                event.user(),
-                event.activity(),
-                event.kind(),
-                event.amount());
+        return sql.query("select tickets,used_total,completed from account where user_id=? and activity_id=?",
+                r -> r.next() ? new Balance(r.getInt(1), r.getInt(2), r.getInt(3))
+                        : new Balance(0, 0, 0), user, activity);
     }
 
     @Routed
-    public String earn(String user, Campaign campaign, String request, boolean exchange) {
+    public String exchange(String user, Campaign campaign, String request) {
         long activity = campaign.id();
-        String kind = exchange ? "QUOTA" : "REBATE";
-        String id = key(user, activity, kind, exchange ? request : LocalDate.now(ZONE).toString());
-        return tx.execute(
-                s -> {
-                    Player wallet = openAndLock(user, activity);
-                    if (sql.queryForObject(
-                                    "select count(*) from outbox where event_id=?",
-                                    Integer.class,
-                                    id)
-                            > 0) return id;
-                    require(!wallet.blocked(), "BLOCKED");
-                    Instant now = Instant.now();
-                    require(
-                            !now.isBefore(campaign.opens()) && now.isBefore(campaign.closes()),
-                            "CLOSED");
-                    if (exchange) {
-                        require(wallet.points() >= campaign.cost(), "INSUFFICIENT_POINTS");
-                        sql.update(
-                                "update wallet set points=points-? where user_id=?",
-                                campaign.cost(),
-                                user);
-                        sql.update(
-                                "insert into ledger values(?,?,?,'SPEND',?,0,CURRENT_TIMESTAMP)",
-                                "SPEND-" + id,
-                                user,
-                                activity,
-                                -campaign.cost());
-                    }
-                    enqueue(
-                            new Event(
-                                    id,
-                                    user,
-                                    activity,
-                                    kind,
-                                    exchange ? campaign.tickets() : campaign.rebate()));
-                    return id;
-                });
-    }
-
-    private Player lockWallet(String user) {
-        return sql.query(
-                "select blocked,points from wallet where user_id=? for update",
-                r -> r.next() ? new Player(r.getBoolean(1), r.getLong(2), 0)
-                        : new Player(false, 0, 0),
-                user);
+        String input = user + ":" + activity + ":QUOTA:" + request;
+        String id = "QUOTA-" + UUID.nameUUIDFromBytes(input.getBytes(StandardCharsets.UTF_8));
+        return tx.execute(s -> {
+            var wallet = wallets.lock(user);
+            if (sql.queryForObject("select count(*) from outbox where event_id=?", Integer.class, id) > 0)
+                return id;
+            require(!wallet.blocked(), "BLOCKED");
+            Instant now = Instant.now();
+            require(!now.isBefore(campaign.opens()) && now.isBefore(campaign.closes()), "CLOSED");
+            wallets.debit(user, activity, id, campaign.cost());
+            sql.update("insert ignore into account values(?,?,0,0,0,CURRENT_DATE,0,'0000-00',0)",
+                    user, activity);
+            events.enqueue(new Event(id, user, activity, "QUOTA", campaign.tickets()));
+            return id;
+        });
     }
 
     private record Quota(int completed, int tickets, int used, LocalDate day, int daily,
@@ -147,10 +87,10 @@ public class JdbcAccounts implements Accounts {
         return tx.execute(
                 s -> {
                     // Serialize first. A snapshot read before this lock can miss a concurrent retry.
-                    Player wallet = lockWallet(user);
+                    var wallet = wallets.lock(user);
                     Order old = orders.find(user, activity, request);
                     if (old != null) return old;
-                    long pool = campaign.select(wallet, now);
+                    long pool = campaign.select(new Player(wallet.blocked(), wallet.points()), now);
                     Quota quota = lockQuota(user, activity);
                     LocalDate date = now.atZone(ZONE).toLocalDate();
                     String month = YearMonth.from(date).toString();
@@ -208,7 +148,7 @@ public class JdbcAccounts implements Accounts {
                             prize.reward().type().name(), value);
                     // Keep the original credits payload for existing readers. Other handlers use the snapshot.
                     int credits = prize.reward().type() == Reward.Type.CREDIT ? Math.toIntExact(value) : 0;
-                    enqueue(new Event(id, user, activity, "AWARD", credits));
+                    events.enqueue(new Event(id, user, activity, "AWARD", credits));
                     return prize.id();
                 });
     }
@@ -218,33 +158,5 @@ public class JdbcAccounts implements Accounts {
         Award result = dispatcher.find(user, activity, order);
         require(result != null, "AWARD_NOT_FOUND");
         return result;
-    }
-
-    @Routed
-    public void consume(String user, Event event) {
-        tx.executeWithoutResult(
-                s -> {
-                    // Lock the event, not every account belonging to the same user.
-                    Event saved =
-                            sql.queryForObject(
-                                    "select * from outbox where event_id=? for update",
-                                    Event::read,
-                                    event.id());
-                    require(event.equals(saved) && event.user().equals(user), "INVALID_EVENT");
-                    // Includes credit receipts created before award_record was introduced.
-                    if (sql.queryForObject("select count(*) from ledger where event_id=?",
-                            Integer.class, event.id()) > 0) return;
-                    if (event.kind().equals("AWARD")) {
-                        dispatcher.dispatch(event);
-                    } else {
-                        switch (event.kind()) {
-                            case "REBATE" -> dispatcher.asset(event, event.amount(), 0);
-                            case "QUOTA" -> dispatcher.asset(event, 0, event.amount());
-                            default -> throw new Failure("UNKNOWN_EVENT");
-                        }
-                    }
-                    sql.update("update outbox set sent=true,retry_at=? where event_id=?",
-                            Long.MAX_VALUE, event.id());
-                });
     }
 }

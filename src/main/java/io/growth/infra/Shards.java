@@ -60,6 +60,8 @@ public class Shards {
             JdbcTemplate sql = sql(db);
             init(source, db == 0 ? "catalog.sql" : "user.sql");
             if (db == 0) {
+                if (demo && sql.queryForObject("select count(*) from behavior_reward", Integer.class) == 0)
+                    init(source, "behavior-demo.sql");
                 if (demo && sql.queryForObject("select count(*) from activity", Integer.class) == 0) {
                     init(source, "demo.sql");
                     init(source, "rewards-demo.sql");

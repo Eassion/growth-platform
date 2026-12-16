@@ -6,12 +6,14 @@ $url = "$Base/activities/$activity/users/$user"
 function Wait-GrowthBalance([scriptblock]$Condition) {
     for ($i=0; $i -lt 60; $i++) {
         $state = Invoke-RestMethod -Uri $url
+        $wallet = Invoke-RestMethod -Uri "$Base/users/$user/wallet"
+        $state | Add-Member -NotePropertyName points -NotePropertyValue $wallet.points
         if (& $Condition $state) { return $state }
         Start-Sleep -Milliseconds 250
     }
     throw "Balance timeout for $user"
 }
-Invoke-RestMethod -Method Post -Uri "$url/checkin"
+Invoke-RestMethod -Method Post -Uri "$Base/users/$user/checkin"
 Wait-GrowthBalance {param($s) $s.points -eq 20}
 $exchange = @{ 'Idempotency-Key' = 'buy-1' }
 Invoke-RestMethod -Method Post -Uri "$url/exchange" -Headers $exchange

@@ -1,4 +1,4 @@
-package io.growth.application;
+package io.growth.activity;
 
 import io.growth.domain.Campaign;
 

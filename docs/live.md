@@ -2,7 +2,13 @@
 
 需要 Java 17、MySQL 8、Redis 5 及以上、RabbitMQ 和 ZooKeeper。使用独立测试实例和独立队列命名空间，避免连接共享业务数据。应用在启动时建表，账号需要在指定库拥有建表、索引、外键及读写权限。
 
-旧版本数据库请先执行[升级步骤](rewards.md)。
+## 行为激励与积分账户升级
+
+空库自动建表。已有 MySQL 库先备份并停止写入。只支持积分奖的早期版本先执行[奖品升级](rewards.md)中的两份 DDL。
+
+1. 记录原活动的签到奖励，确认平台统一奖励值。配置库执行一次 [upgrade-behavior-catalog.sql](../scripts/upgrade-behavior-catalog.sql)，两个用户库分别执行一次 [upgrade-behavior-user.sql](../scripts/upgrade-behavior-user.sql)。
+2. 启动新版自动建表。演示模式仅在行为配置表为空时加载 [behavior-demo.sql](../src/main/resources/behavior-demo.sql)。非演示环境按需配置，例如 `INSERT INTO behavior_reward VALUES ('CHECK_IN',20,'DAY',1,true);`。
+3. 旧版按活动签到的流水保留。旧事件没有可靠的签到业务日期，升级不会反推签到记录。建议在上海时间跨日时切换，避免同一天按新旧两种规则领奖。客户端同步切换到平台签到和钱包接口。
 
 ## 联调测试
 

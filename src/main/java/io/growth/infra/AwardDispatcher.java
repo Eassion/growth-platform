@@ -1,6 +1,7 @@
 package io.growth.infra;
 
-import io.growth.application.Accounts.Award;
+import io.growth.activity.Accounts.Award;
+import io.growth.wallet.PointsWallet;
 import io.growth.application.Event;
 import io.growth.domain.Reward.Type;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,11 +23,14 @@ public class AwardDispatcher {
     private final JdbcTemplate sql;
     private final Map<Type, Handler> handlers;
 
-    public AwardDispatcher(JdbcTemplate sql) {
+    public AwardDispatcher(JdbcTemplate sql, PointsWallet wallets) {
         this.sql = sql;
         handlers = Map.of(
-                Type.CREDIT, (e, v) -> asset(e, Math.toIntExact(v), 0),
-                Type.TICKET, (e, v) -> asset(e, 0, Math.toIntExact(v)),
+                Type.CREDIT, (e, v) -> {
+                    wallets.credit(e, Math.toIntExact(v));
+                    return "ISSUED";
+                },
+                Type.TICKET, (e, v) -> tickets(e, Math.toIntExact(v)),
                 Type.MEMBER, this::extendMembership,
                 // The order is the unique local coupon instance or fulfillment reference.
                 Type.COUPON, (e, v) -> "ISSUED",
@@ -63,14 +67,11 @@ public class AwardDispatcher {
         return "ISSUED";
     }
 
-    String asset(Event event, int points, int tickets) {
-        sql.update("insert into ledger values(?,?,?,?,?,?,CURRENT_TIMESTAMP)",
-                event.id(), event.user(), event.activity(), event.kind(), points, tickets);
-        int rows = tickets > 0
-                ? sql.update("update account set tickets=tickets+? where user_id=? and activity_id=?",
-                        tickets, event.user(), event.activity())
-                : sql.update("update wallet set points=points+? where user_id=?", points, event.user());
-        require(rows == 1, "ACCOUNT_MISSING");
+    String tickets(Event event, int tickets) {
+        sql.update("insert into ledger values(?,?,?,?,0,?,CURRENT_TIMESTAMP)",
+                event.id(), event.user(), event.activity(), event.kind(), tickets);
+        require(sql.update("update account set tickets=tickets+? where user_id=? and activity_id=?",
+                tickets, event.user(), event.activity()) == 1, "ACCOUNT_MISSING");
         return "ISSUED";
     }
 }

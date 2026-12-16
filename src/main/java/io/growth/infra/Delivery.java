@@ -18,9 +18,9 @@ import java.util.concurrent.CompletableFuture;
 public class Delivery {
     @Bean
     @ConditionalOnProperty(name = "growth.external", havingValue = "false")
-    Event.Publisher local(Accounts accounts) {
+    Event.Publisher local(EventLog events) {
         return event -> {
-            accounts.consume(event.user(), event);
+            events.consume(event.user(), event);
             return CompletableFuture.completedFuture(true);
         };
     }
@@ -28,12 +28,12 @@ public class Delivery {
     @Configuration
     @ConditionalOnProperty(name = "growth.external", havingValue = "true")
     static class Broker {
-        private final Accounts accounts;
+        private final EventLog events;
         private final ObjectMapper mapper;
         private final String prefix;
 
-        Broker(Accounts accounts, ObjectMapper mapper, @Value("${growth.namespace}") String name) {
-            this.accounts = accounts;
+        Broker(EventLog events, ObjectMapper mapper, @Value("${growth.namespace}") String name) {
+            this.events = events;
             this.mapper = mapper;
             this.prefix = name + ".";
         }
@@ -68,7 +68,7 @@ public class Delivery {
                 })
         public void receive(Message message) throws Exception {
             Event event = mapper.readValue(message.getBody(), Event.class);
-            accounts.consume(event.user(), event);
+            events.consume(event.user(), event);
         }
     }
 }

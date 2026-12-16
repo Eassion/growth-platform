@@ -1,4 +1,4 @@
-package io.growth.application;
+package io.growth.activity;
 
 import io.growth.domain.Campaign;
 import io.growth.domain.Reward;
@@ -8,7 +8,7 @@ import java.time.Instant;
 
 /** User-sharded transaction boundaries. */
 public interface Accounts {
-    record Balance(long points, int tickets, int used, int completed) {}
+    record Balance(int tickets, int used, int completed) {}
 
     record Award(String orderId, long prize, String title, Reward.Type type, long value, String status) {}
 
@@ -16,11 +16,9 @@ public interface Accounts {
 
     Balance balance(String user, long activity);
 
-    String earn(String user, Campaign campaign, String request, boolean exchange);
+    String exchange(String user, Campaign campaign, String request);
 
     Order claim(String user, Campaign campaign, String request, Instant now);
 
     long finish(String user, long activity, String request, Order order, Campaign.Prize prize);
-
-    void consume(String user, Event event);
 }

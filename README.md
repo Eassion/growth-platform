@@ -21,17 +21,26 @@ java -jar target/growth-platform-2.0.0.jar
 
 另开 PowerShell 执行 `./scripts/smoke.ps1`。脚本生成独立用户，签到后等积分到账，重复兑换、重复抽奖，检查事件、订单和最终余额。项目自带的 Maven 设置指向 HTTPS Maven Central，可按本地镜像情况省略。
 
+## 业务模块
+
+- [用户行为激励](src/main/java/io/growth/behavior/BehaviorRewards.java) 按平台规则校验行为、限制次数并生成奖励事件。签到面向用户开放，其他行为仅供可信业务调用。
+- [积分账户](src/main/java/io/growth/wallet/PointsWallet.java) 管理用户唯一的钱包、积分收支和流水。
+- [抽奖活动](src/main/java/io/growth/activity) 管理兑换、次数、奖池和发奖。各活动独立计次，共享平台积分。
+
+旧版 MySQL 升级及规则初始化见[联调手册](docs/live.md)。原活动路径下的签到接口已移除，积分余额请从平台钱包查询。
+
 ## HTTP 接口
 
-服务默认仅监听 127.0.0.1。路径前缀为 `/activities/1/users/alice`。用户 ID 和幂等键允许 1 到 64 位小写字母、数字、短横线或下划线。调用方在网络超时时应复用相同键。
+服务默认仅监听 127.0.0.1。以下使用用户 alice 和活动 1 举例。用户 ID 和幂等键允许 1 到 64 位小写字母、数字、短横线或下划线。调用方在网络超时时应复用相同键。
 
-| 方法 | 相对路径 | 业务结果 |
+| 方法 | 路径 | 业务结果 |
 | --- | --- | --- |
-| POST | /checkin | 每用户每活动每个上海自然日返 20 积分，返回事件 ID |
-| POST | /exchange | 传 Idempotency-Key，扣 10 积分，异步发 3 次抽奖机会 |
-| POST | /draw | 传 Idempotency-Key，返回订单、奖池、活动奖品 ID 和标题 |
-| GET | /awards/{orderId} | 查询本活动下本人订单的奖品类型、实际发放值和状态 |
-| GET | 空 | 返回 points、tickets、used、completed |
+| POST | /users/alice/checkin | 全平台每个上海自然日签到一次，演示奖励 20 积分，返回事件 ID |
+| GET | /users/alice/wallet | 查询平台积分余额 points |
+| POST | /activities/1/users/alice/exchange | 传 Idempotency-Key，扣 10 积分，异步发 3 次抽奖机会 |
+| POST | /activities/1/users/alice/draw | 传 Idempotency-Key，返回订单、奖池、活动奖品 ID 和标题 |
+| GET | /activities/1/users/alice/awards/{orderId} | 查询本活动下本人订单的奖品类型、实际发放值和状态 |
+| GET | /activities/1/users/alice | 返回 tickets、used、completed |
 
 签到、兑换、发奖通过事件入账。收到事件 ID 后查询余额确认到账。抽奖接口返回的中奖结果先于积分发放。余额不足、次数耗尽和活动关闭返回 409，黑名单返回 403，限流返回 429，降级返回 503。
 

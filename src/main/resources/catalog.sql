@@ -1,7 +1,12 @@
+CREATE TABLE IF NOT EXISTS behavior_reward (
+ behavior_code VARCHAR(32) PRIMARY KEY, reward_points INT NOT NULL CHECK (reward_points > 0),
+ limit_type VARCHAR(8) NOT NULL CHECK (limit_type IN ('DAY','LIFETIME')),
+ limit_count INT NOT NULL CHECK (limit_count > 0), enabled BOOLEAN NOT NULL
+);
 CREATE TABLE IF NOT EXISTS activity (
  id BIGINT PRIMARY KEY, opens_at DATETIME NOT NULL, closes_at DATETIME NOT NULL,
  point_cost INT NOT NULL, ticket_pack INT NOT NULL, daily_limit INT NOT NULL,
- monthly_limit INT NOT NULL, total_limit INT NOT NULL, checkin_points INT NOT NULL
+ monthly_limit INT NOT NULL, total_limit INT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS activity_pool (
  activity_id BIGINT NOT NULL, pool_id BIGINT NOT NULL, algorithm VARCHAR(12) NOT NULL,

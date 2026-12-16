@@ -5,6 +5,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import io.growth.application.*;
+import io.growth.activity.*;
+import io.growth.behavior.BehaviorRewards;
+import io.growth.wallet.PointsWallet;
 import io.growth.domain.*;
 import io.growth.domain.DrawTemplate.*;
 import io.growth.infra.*;
@@ -28,6 +31,9 @@ import java.util.stream.*;
 @AutoConfigureMockMvc
 class PlatformTest {
     @Autowired Accounts accounts;
+    @Autowired BehaviorRewards rewards;
+    @Autowired PointsWallet wallets;
+    @Autowired EventLog events;
     @Autowired Catalog catalog;
     @Autowired Recovery recovery;
     @Autowired DrawService draws;
@@ -55,13 +61,13 @@ class PlatformTest {
     @Test
     void drawRules() {
         Campaign c = catalog.get(1);
-        assertEquals(20, c.select(new Campaign.Player(false, 100, 0), Instant.now()));
-        assertEquals(10, c.select(new Campaign.Player(false, 99, 0), Instant.now()));
+        assertEquals(20, c.select(new Campaign.Player(false, 100), Instant.now()));
+        assertEquals(10, c.select(new Campaign.Player(false, 99), Instant.now()));
         assertThrows(
-                Failure.class, () -> c.select(new Campaign.Player(true, 200, 0), Instant.now()));
+                Failure.class, () -> c.select(new Campaign.Player(true, 200), Instant.now()));
         assertThrows(
-                Failure.class, () -> c.select(new Campaign.Player(false, -1, 0), Instant.now()));
-        assertThrows(Failure.class, () -> c.select(new Campaign.Player(false, 0, 0), c.closes()));
+                Failure.class, () -> c.select(new Campaign.Player(false, -1), Instant.now()));
+        assertThrows(Failure.class, () -> c.select(new Campaign.Player(false, 0), c.closes()));
         LocalStock inventory = new LocalStock();
         inventory.prepare(103, 1);
         var node = c.prizes().get(103L).root();
@@ -71,16 +77,69 @@ class PlatformTest {
         assertEquals(101, node.decide(new Campaign.Decision(103, 3, 1, "c", inventory)));
     }
 
+    @Test
+    void checkinIsPlatformWideAndExchangeIsActivityScoped() throws Exception {
+        String user = "global";
+        String path = "/users/" + user;
+        String response = http.perform(post(path + "/checkin")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        http.perform(post(path + "/checkin")).andExpect(content().string(response));
+        http.perform(post("/activities/2" + path + "/checkin")).andExpect(status().isNotFound());
+        var db = shards.sql(Shards.locate(user).db());
+        assertEquals(0, db.queryForObject("select count(*) from account where user_id=?", Integer.class, user));
+        recovery.publish();
+        http.perform(get(path + "/wallet")).andExpect(jsonPath("$.points").value(20));
+        assertEquals(1, db.queryForObject("select count(*) from ledger where user_id=? and activity_id is null",
+                Integer.class, user));
+        for (long id : List.of(1L, 2L)) accounts.exchange(user, catalog.get(id), "same");
+        recovery.publish();
+        assertEquals(0, wallets.balance(user));
+        assertEquals(3, accounts.balance(user, 1).tickets());
+        assertEquals(3, accounts.balance(user, 2).tickets());
+    }
+
+    @Test
+    void concurrentBehaviorLimitsAndLifetimeReplay() throws Exception {
+        String user = "behavior";
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            var calls = IntStream.range(0, 20).<Callable<String>>mapToObj(i -> () -> {
+                try {
+                    return rewards.reward(user, "SHARE", "post-" + i);
+                } catch (Failure failure) {
+                    assertEquals("BEHAVIOR_LIMIT", failure.getMessage());
+                    return null;
+                }
+            }).toList();
+            Set<String> ids = new HashSet<>();
+            for (var result : pool.invokeAll(calls)) ids.add(result.get());
+            ids.remove(null);
+            assertEquals(3, ids.size());
+        } finally {
+            pool.shutdownNow();
+        }
+        String id = rewards.reward(user, "REGISTER", "registration");
+        var db = shards.sql(Shards.locate(user).db());
+        db.update("update behavior_record set earned_on='2020-01-01' where user_id=?", user);
+        assertEquals(id, rewards.reward(user, "REGISTER", "registration"));
+        assertEquals("BEHAVIOR_LIMIT", assertThrows(Failure.class,
+                () -> rewards.reward(user, "REGISTER", "other")).getMessage());
+        rewards.reward(user, "SHARE", "new-day");
+        recovery.publish();
+        assertEquals(90, wallets.balance(user));
+    }
+
     void fund(String user) {
         var c = catalog.get(1);
-        accounts.earn(user, c, "", false);
-        accounts.earn(user, c, "", false);
+        rewards.checkin(user);
+        rewards.checkin(user);
         recovery.publish();
-        assertEquals(20, accounts.balance(user, 1).points());
-        accounts.earn(user, c, "exchange", true);
-        accounts.earn(user, c, "exchange", true);
+        assertEquals(20, wallets.balance(user));
+        accounts.exchange(user, c, "exchange");
+        accounts.exchange(user, c, "exchange");
         recovery.publish();
-        assertEquals(new Accounts.Balance(10, 3, 0, 0), accounts.balance(user, 1));
+        assertEquals(10, wallets.balance(user));
+        assertEquals(new Accounts.Balance(3, 0, 0), accounts.balance(user, 1));
     }
 
     @Test
@@ -102,8 +161,9 @@ class PlatformTest {
         Event event =
                 sql.queryForObject(
                         "select * from outbox where user_id=? and kind='AWARD'", Event::read, user);
-        accounts.consume(user, event);
-        assertEquals(new Accounts.Balance(10 + event.amount(), 2, 1, 1), accounts.balance(user, 1));
+        events.consume(user, event);
+        assertEquals(10 + event.amount(), wallets.balance(user));
+        assertEquals(new Accounts.Balance(2, 1, 1), accounts.balance(user, 1));
         Order pending =
                 accounts.claim(user, catalog.get(1), "resume", Instant.now().minusSeconds(9));
         stock.reserve(pending.candidate(), pending.id());
@@ -161,7 +221,8 @@ class PlatformTest {
             int successes = 0;
             for (var result : pool.invokeAll(calls)) if (result.get()) successes++;
             assertEquals(3, successes);
-            assertEquals(new Accounts.Balance(10, 0, 3, 3), accounts.balance(user, 1));
+            assertEquals(10, wallets.balance(user));
+            assertEquals(new Accounts.Balance(0, 3, 3), accounts.balance(user, 1));
         } finally {
             pool.shutdownNow();
         }
@@ -170,10 +231,9 @@ class PlatformTest {
     @Test
     void onlyConfirmedEventsLeaveTheRetryQueue() {
         recovery.publish();
-        var c = catalog.get(1);
-        String ok = accounts.earn("ack0", c, "", false);
-        accounts.earn("ack1", c, "", false);
-        String missing = accounts.earn("ack2", c, "", false);
+        String ok = rewards.checkin("ack0");
+        rewards.checkin("ack1");
+        String missing = rewards.checkin("ack2");
         var worker = new Recovery(shards, event -> {
             if (event.id().equals(missing))
                 return CompletableFuture.failedFuture(new TimeoutException("lost confirm"));
@@ -188,15 +248,15 @@ class PlatformTest {
         }
         recovery.reconcile();
         recovery.publish();
-        assertEquals(20, accounts.balance("ack0", 1).points());
-        assertEquals(20, accounts.balance("ack1", 1).points());
-        assertEquals(20, accounts.balance("ack2", 1).points());
+        assertEquals(20, wallets.balance("ack0"));
+        assertEquals(20, wallets.balance("ack1"));
+        assertEquals(20, wallets.balance("ack2"));
     }
 
     @Test
     void publisherWaitsOutsideTransactionAndOtherWorkersSkipLeasedEvents() throws Exception {
         recovery.publish();
-        String id = accounts.earn("leased", catalog.get(1), "", false);
+        String id = rewards.checkin("leased");
         var sent = new CountDownLatch(1);
         var ack = new CompletableFuture<Boolean>();
         var first = new Recovery(shards, event -> {
@@ -226,22 +286,22 @@ class PlatformTest {
     void duplicateConsumerCallsCreditOnceAndMissingAccountRollsBack() throws Exception {
         String user = "delivery";
         var sql = shards.sql(Shards.locate(user).db());
-        String id = accounts.earn(user, catalog.get(1), "", false);
+        String id = rewards.checkin(user);
         Event event = sql.queryForObject("select * from outbox where event_id=?", Event::read, id);
         sql.update("delete from wallet where user_id=?", user);
         assertEquals("ACCOUNT_MISSING", assertThrows(Failure.class,
-                () -> accounts.consume(user, event)).getMessage());
+                () -> events.consume(user, event)).getMessage());
         assertEquals(0, sql.queryForObject(
                 "select count(*) from ledger where event_id=?", Integer.class, id));
         sql.update("insert into wallet values(?,0,false)", user);
         var pool = Executors.newFixedThreadPool(8);
         try {
             Callable<Void> delivery = () -> {
-                accounts.consume(user, event);
+                events.consume(user, event);
                 return null;
             };
             for (var call : pool.invokeAll(Collections.nCopies(24, delivery))) call.get();
-            assertEquals(20, accounts.balance(user, 1).points());
+            assertEquals(20, wallets.balance(user));
         } finally {
             pool.shutdownNow();
         }
@@ -251,7 +311,7 @@ class PlatformTest {
     void outboxRetriesAndReconciles() {
         String user = "recover";
         var sql = shards.sql(Shards.locate(user).db());
-        String id = accounts.earn(user, catalog.get(1), "", false);
+        String id = rewards.checkin(user);
         var down =
                 new Recovery(
                         shards,
@@ -260,7 +320,7 @@ class PlatformTest {
                         },
                         draws);
         down.publish();
-        assertEquals(0, accounts.balance(user, 1).points());
+        assertEquals(0, wallets.balance(user));
         assertEquals(
                 1,
                 sql.queryForObject(
@@ -272,7 +332,7 @@ class PlatformTest {
         sql.update("update outbox set retry_at=0 where event_id=?", id);
         recovery.reconcile();
         recovery.publish();
-        assertEquals(20, accounts.balance(user, 1).points());
+        assertEquals(20, wallets.balance(user));
         assertEquals(
                 3,
                 sql.queryForObject(
@@ -284,7 +344,7 @@ class PlatformTest {
         String user = "december";
         var sql = shards.sql(Shards.locate(user).db());
         var c = catalog.get(1);
-        assertThrows(Failure.class, () -> accounts.earn(user, c, "broke", true));
+        assertThrows(Failure.class, () -> accounts.exchange(user, c, "broke"));
         assertEquals(
                 0,
                 sql.queryForObject(
@@ -320,7 +380,7 @@ class PlatformTest {
         var db = shards.sql(0);
         db.update(
                 "insert into activity select"
-                    + " 9,opens_at,closes_at,point_cost,ticket_pack,daily_limit,monthly_limit,total_limit,checkin_points"
+                    + " 9,opens_at,closes_at,point_cost,ticket_pack,daily_limit,monthly_limit,total_limit"
                     + " from activity where id=1");
         db.update("insert into activity_award values(901,9,1,10,10,1)");
         db.update("insert into rule_node values(9,1,'UNLOCK',2,1,1)");
@@ -331,10 +391,10 @@ class PlatformTest {
     void dailyUnlockUsesThePersistedOrdinalEvenOnRecovery() throws Exception {
         String user = "daily";
         Campaign campaign = catalog.get(2);
-        accounts.earn(user, campaign, "", false);
+        rewards.checkin(user);
         recovery.publish();
-        accounts.earn(user, campaign, "pack", true);
-        accounts.earn(user, campaign, "extra", true);
+        accounts.exchange(user, campaign, "pack");
+        accounts.exchange(user, campaign, "extra");
         recovery.publish();
         Instant first = Instant.parse("2026-01-01T15:59:00Z");
         for (int n = 1; n <= 4; n++) {
@@ -349,7 +409,8 @@ class PlatformTest {
         for (int n : List.of(1, 2, 4))
             assertEquals(201, draws.draw(new Request(user, 2, "r"+n)).prize());
         recovery.publish();
-        assertEquals(new Accounts.Balance(3, 2, 4, 4), accounts.balance(user, 2));
+        assertEquals(3, wallets.balance(user));
+        assertEquals(new Accounts.Balance(2, 4, 4), accounts.balance(user, 2));
         String suffix = "/awards/" + third.orderId();
         http.perform(get("/activities/2/users/daily" + suffix))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ISSUED"))
@@ -368,16 +429,16 @@ class PlatformTest {
             long id = 5000 + awardId;
             String user = "reward" + id;
             db.update("insert into activity select ?,opens_at,closes_at,point_cost,ticket_pack,daily_limit,"
-                    + "monthly_limit,total_limit,checkin_points from activity where id=1", id);
+                    + "monthly_limit,total_limit from activity where id=1", id);
             db.update("insert into activity_pool values(?,1,'TABLE')", id);
             db.update("insert into pool_rule values(?,1,'BLACKLIST',0,null),(?,2,'DEFAULT',0,1)",id,id);
             db.update("insert into activity_award values(?,?,?,2,2,1),(?,?,1,-1,-1,null)",id,id,awardId,-id,id);
             db.update("insert into rule_node values(?,1,'STOCK',0,null,2),(?,2,'FALLBACK',?,null,null)",id,id,-id);
             db.update("insert into pool_award values(?,1,?,1)",id,id);
             var campaign = catalog.get(id);
-            accounts.earn(user, campaign, "", false);
+            rewards.checkin(user);
             recovery.publish();
-            accounts.earn(user, campaign, "pay", true);
+            accounts.exchange(user, campaign, "pay");
             recovery.publish();
             var order = draws.draw(new Request(user,id,"draw"));
             var pending = accounts.award(user,id,order.orderId());
@@ -388,13 +449,13 @@ class PlatformTest {
                     Event::read,"AWARD-"+order.orderId());
             String expires = "select expires_ms from membership where user_id=?";
             long until = awardId == 7 ? sql.queryForObject(expires,Long.class,user) : 0;
-            accounts.consume(user,event);
+            events.consume(user,event);
             var receipt = accounts.award(user,id,order.orderId());
             assertEquals(pending.value(),receipt.value());
             assertEquals(awardId == 8 ? "AWAITING_SHIPMENT" : "ISSUED", receipt.status());
             var balance = accounts.balance(user,id);
             assertEquals(awardId == 6 ? 4 : 2,balance.tickets());
-            assertEquals(awardId == 5 ? 10 + pending.value() : 10,balance.points());
+            assertEquals(awardId == 5 ? 10 + pending.value() : 10,wallets.balance(user));
             if (awardId == 5) assertTrue(receipt.value() >= 1 && receipt.value() <= 10);
             if (awardId == 7) {
                 assertTrue(until > System.currentTimeMillis() + Duration.ofDays(6).toMillis());
