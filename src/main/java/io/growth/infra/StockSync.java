@@ -3,11 +3,13 @@ package io.growth.infra;
 import io.growth.domain.Campaign.Stock;
 
 import org.slf4j.*;
-import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.*;
 
 @Component
 public class StockSync {
@@ -24,31 +26,51 @@ public class StockSync {
     public void flush() {
         var sql = shards.sql(0);
         var tx = new TransactionTemplate(new DataSourceTransactionManager(sql.getDataSource()));
+        Map<Long, List<String>> groups = new LinkedHashMap<>();
         for (String item : stock.due()) {
             try {
-                String[] parts = item.split(":");
-                long prize = Long.parseLong(parts[0]);
-                try {
-                    tx.executeWithoutResult(
-                            s -> {
-                                sql.update(
-                                        "insert into stock_receipt values(?,?,CURRENT_TIMESTAMP)",
-                                        parts[1],
-                                        prize);
-                                if (sql.update(
-                                                "update activity_award set remaining=remaining-1"
-                                                    + " where id=? and remaining>0",
-                                                prize)
-                                        != 1)
-                                    throw new IllegalStateException("stock divergence " + prize);
-                            });
-                } catch (DuplicateKeyException alreadyApplied) {
-                    // A prior worker committed before acknowledging.
-                }
-                stock.acknowledge(item);
-            } catch (Exception ex) {
-                log.error("stock sync pending {}", item, ex);
+                int separator = item.indexOf(':');
+                long prize = Long.parseLong(item.substring(0, separator));
+                String order = item.substring(separator + 1);
+                // INSERT IGNORE also tolerates truncation. Reject malformed IDs before SQL.
+                if (!order.matches("[a-zA-Z0-9_-]{1,36}"))
+                    throw new IllegalArgumentException("invalid order ID");
+                groups.computeIfAbsent(prize, ignored -> new ArrayList<>()).add(item);
+            } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
+                log.error("invalid stock task {}", item, ex);
             }
         }
+
+        groups.forEach((prize, items) -> {
+            try {
+                tx.executeWithoutResult(status -> apply(sql, prize, items));
+            } catch (Exception ex) {
+                log.error("stock sync pending for prize {}", prize, ex);
+                return;
+            }
+            for (String item : items) {
+                try {
+                    stock.acknowledge(item);
+                } catch (Exception ex) {
+                    log.error("stock acknowledgement pending {}", item, ex);
+                }
+            }
+        });
+    }
+
+    private void apply(JdbcTemplate sql, long prize, List<String> items) {
+        String values = String.join(",", Collections.nCopies(items.size(), "(?,?,CURRENT_TIMESTAMP)"));
+        List<Object> args = new ArrayList<>(items.size() * 2);
+        for (String item : items) {
+            args.add(item.substring(item.indexOf(':') + 1));
+            args.add(prize);
+        }
+        // One multi-row statement returns the number of newly inserted receipts, excluding replays.
+        int added = sql.update("insert ignore into stock_receipt (order_id,prize_id,synced_at) values "
+                + values, args.toArray());
+        if (added == 0) return;
+        if (sql.update("update activity_award set remaining=remaining-? where id=? and remaining>=?",
+                added, prize, added) != 1)
+            throw new IllegalStateException("stock divergence " + prize);
     }
 }
