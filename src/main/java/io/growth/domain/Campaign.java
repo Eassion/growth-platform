@@ -57,9 +57,9 @@ public record Campaign(
 
         boolean reserve(long prize, String order);
 
-        List<String> due();
+        List<String> due(int limit);
 
-        void acknowledge(String order);
+        void acknowledge(List<String> items);
     }
 
     public record Decision(long candidate, int completed, int dayDrawNo, String order, Stock stock) {}

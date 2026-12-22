@@ -3,6 +3,7 @@ package io.growth.infra;
 import io.growth.domain.Campaign.Stock;
 
 import org.slf4j.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -10,24 +11,55 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 @Component
 public class StockSync {
     private final Stock stock;
-    private final Shards shards;
+    private final JdbcTemplate sql;
+    private final TransactionTemplate tx;
+    private final int batchSize;
+    private final int maxBatches;
+    private final long budgetNanos;
     private static final Logger log = LoggerFactory.getLogger(StockSync.class);
 
-    public StockSync(Stock stock, Shards shards) {
+    public StockSync(Stock stock, Shards shards,
+                     @Value("${growth.stock.batch-size}") int batchSize,
+                     @Value("${growth.stock.max-batches}") int maxBatches,
+                     @Value("${growth.stock.max-run-ms}") long maxRunMs) {
+        if (batchSize < 1 || batchSize > 10000 || maxBatches < 1 || maxRunMs < 1)
+            throw new IllegalArgumentException(
+                    "stock batch-size must be 1..10000, max-batches and max-run-ms must be positive");
         this.stock = stock;
-        this.shards = shards;
+        this.sql = shards.sql(0);
+        this.tx = new TransactionTemplate(new DataSourceTransactionManager(sql.getDataSource()));
+        this.batchSize = batchSize;
+        this.maxBatches = maxBatches;
+        this.budgetNanos = TimeUnit.MILLISECONDS.toNanos(maxRunMs);
     }
 
     @Scheduled(fixedDelayString = "${growth.poll}")
     public void flush() {
-        var sql = shards.sql(0);
-        var tx = new TransactionTemplate(new DataSourceTransactionManager(sql.getDataSource()));
+        long start = System.nanoTime();
+        for (int i = 0; i < maxBatches; i++) {
+            List<String> batch = stock.due(batchSize);
+            if (batch.isEmpty()) return;
+            List<String> committed = syncBatch(batch);
+            if (committed.isEmpty()) return;
+            try {
+                stock.acknowledge(committed);
+            } catch (Exception ex) {
+                log.error("stock acknowledgement pending for {} tasks", committed.size(), ex);
+                return;
+            }
+            // Stop on partial failure so we never spin on the same unacknowledged tasks.
+            if (committed.size() < batchSize || System.nanoTime() - start >= budgetNanos) return;
+        }
+    }
+
+    private List<String> syncBatch(List<String> batch) {
         Map<Long, List<String>> groups = new LinkedHashMap<>();
-        for (String item : stock.due()) {
+        for (String item : batch) {
             try {
                 int separator = item.indexOf(':');
                 long prize = Long.parseLong(item.substring(0, separator));
@@ -41,24 +73,19 @@ public class StockSync {
             }
         }
 
+        List<String> committed = new ArrayList<>(batch.size());
         groups.forEach((prize, items) -> {
             try {
-                tx.executeWithoutResult(status -> apply(sql, prize, items));
+                tx.executeWithoutResult(status -> apply(prize, items));
+                committed.addAll(items);
             } catch (Exception ex) {
                 log.error("stock sync pending for prize {}", prize, ex);
-                return;
-            }
-            for (String item : items) {
-                try {
-                    stock.acknowledge(item);
-                } catch (Exception ex) {
-                    log.error("stock acknowledgement pending {}", item, ex);
-                }
             }
         });
+        return committed;
     }
 
-    private void apply(JdbcTemplate sql, long prize, List<String> items) {
+    private void apply(long prize, List<String> items) {
         String values = String.join(",", Collections.nCopies(items.size(), "(?,?,CURRENT_TIMESTAMP)"));
         List<Object> args = new ArrayList<>(items.size() * 2);
         for (String item : items) {

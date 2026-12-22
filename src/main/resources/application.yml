@@ -20,5 +20,9 @@ growth:
   external: false
   zk: ""
   poll: 1000
+  stock:
+    batch-size: 512
+    max-batches: 8
+    max-run-ms: 1000
   namespace: growth
   qps: 100
