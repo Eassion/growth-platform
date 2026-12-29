@@ -16,34 +16,59 @@ public final class Lottery {
     private final long[] prizes;
     private final long[] lookup;
     private final int total;
+    private final int divisor;
 
     public Lottery(Algorithm algorithm, List<Entry> entries) {
-        ends = new int[entries.size()];
-        prizes = new long[entries.size()];
+        boolean table = algorithm == Algorithm.TABLE;
+        ends = table ? null : new int[entries.size()];
+        prizes = table ? null : new long[entries.size()];
         int sum = 0;
-        for (int i = 0; i < entries.size(); i++) {
-            Entry entry = entries.get(i);
+        int common = 0;
+        int i = 0;
+        for (Entry entry : entries) {
             if (entry.weight <= 0) throw new IllegalArgumentException("non-positive weight");
-            ends[i] = sum = Math.addExact(sum, entry.weight);
-            prizes[i] = entry.prize;
+            sum = Math.addExact(sum, entry.weight);
+            if (table) {
+                if (common != 1) common = gcd(common, entry.weight);
+            } else {
+                ends[i] = sum;
+                prizes[i++] = entry.prize;
+            }
         }
         if (sum == 0) throw new IllegalArgumentException("empty pool");
         total = sum;
-        if (algorithm == Algorithm.TABLE) {
-            if (sum > 100_000) throw new IllegalArgumentException("use BINARY for large weights");
-            lookup = new long[sum];
-            for (int i = 0; i < ends.length; i++)
-                Arrays.fill(lookup, i == 0 ? 0 : ends[i - 1], ends[i], prizes[i]);
+        divisor = table ? common : 1;
+        if (table) {
+            int size = sum / divisor;
+            if (size > 100_000) throw new IllegalArgumentException("use BINARY for large weights");
+            lookup = new long[size];
+            int start = 0;
+            for (Entry entry : entries) {
+                int end = start + entry.weight / divisor;
+                Arrays.fill(lookup, start, end, entry.prize);
+                start = end;
+            }
         } else lookup = null;
     }
 
+    private static int gcd(int a, int b) {
+        while (b != 0) {
+            int remainder = a % b;
+            a = b;
+            b = remainder;
+        }
+        return a;
+    }
+
     public long draw() {
+        // Sample compressed slots directly. Only explicit original tickets need division.
+        if (lookup != null) return lookup[ThreadLocalRandom.current().nextInt(lookup.length)];
         return at(ThreadLocalRandom.current().nextInt(total));
     }
 
     public long at(int ticket) {
         Objects.checkIndex(ticket, total);
-        if (lookup != null) return lookup[ticket];
+        if (lookup != null) return lookup[ticket / divisor];
         int index = Arrays.binarySearch(ends, ticket + 1);
         return prizes[index >= 0 ? index : -index - 1];
     }
