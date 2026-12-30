@@ -15,7 +15,7 @@
 
 ## 发奖策略
 
-[示例 SQL](../src/main/resources/rewards-demo.sql) 中的 award_config 为 JSON 文本，参数均为正整数。积分和次数不超过 INT 上限，会员单次不超过 36500 天。
+[示例 SQL](../growth-app/src/main/resources/db/demo/rewards-demo.sql) 中的 award_config 为 JSON 文本，参数均为正整数。积分和次数不超过 INT 上限，会员单次不超过 36500 天。
 
 | 类型 | 配置 | 消费成功后的处理 |
 | --- | --- | --- |
@@ -25,15 +25,6 @@
 | MEMBER | `{"days":7}` | 从当前时间和已有到期时间中的较晚者起续期，每天按 24 小时计算 |
 | PHYSICAL | `{"skuId":2001}` | 生成待发货记录，不调用外部物流 |
 
-结算事务同时保存订单结果、award_record 和 outbox。消息沿用 AWARD 及唯一 event_id，跨类型参数从同分库的发奖记录读取。消费者锁定事件，校验消息并调用 [AwardDispatcher](../src/main/java/io/growth/infra/AwardDispatcher.java)。只有 PENDING 记录可以推进。积分和次数写入 ledger，会员更新 membership，券实例与实物履约信息直接由 award_record 承载。所有修改同事务提交。对账任务同时检查资产流水和已处理奖品记录，避免没有余额变化的奖品被反复补发。
+结算事务同时保存订单结果、award_record 和 outbox。消息沿用 AWARD 及唯一 event_id，跨类型参数从同分库的发奖记录读取。消费者锁定事件，校验消息并调用 [AwardDispatcher](../growth-award/src/main/java/io/growth/award/application/AwardDispatcher.java)。只有 PENDING 记录可以推进。积分和次数写入 ledger，会员更新 membership，券实例与实物履约信息直接由 award_record 承载。所有修改同事务提交。业务回执与消息的 CONSUMED 状态同事务落库。已归档的重复消息会核对历史载荷并跳过发奖。
 
 调用 `GET /activities/2/users/{user}/awards/{orderId}` 查询。成功发券后 type 为 COUPON，value 为 1001，status 为 ISSUED。未消费时为 PENDING。实物为 AWAITING_SHIPMENT，表示等待履约。示例未实现电商核销、地址采集或物流发货。接口按路径用户和活动过滤，身份认证仍由接入方负责。
-
-## 从积分版升级
-
-空库自动建表。本地 H2 重启即加载新结构。以下步骤仅适用于已有积分版 MySQL 8 库，DDL 会改变表结构，先备份，按版本执行一次。
-
-1. 停止接收新业务，旧服务保持运行至八张订单表均无 result_id 为空的行，所有旧 outbox 事件均已在 ledger 入账，库存延迟队列已清空。停止旧服务。
-2. 在 growth_0 执行 [upgrade-awards.sql](../scripts/upgrade-awards.sql)，保留原积分金额。在 growth_1、growth_2 各执行一次 [upgrade-orders.sql](../scripts/upgrade-orders.sql)。
-3. 先完成[行为模块升级](live.md)中的配置库和用户库变更，再启动新服务自动创建 award_record 与 membership。历史订单保持原结果，旧订单缺失的当日序号记 0，不补造历史发奖快照。
-4. 已有库不会自动导入演示数据。若为隔离演示库且 ID 未被占用，可另行导入 rewards-demo.sql。首次开放新活动前按[联调手册](live.md)初始化对应的 Redis 库存。不要重置已售出的库存。

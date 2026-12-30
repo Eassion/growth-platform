@@ -122,7 +122,7 @@ def verify(db, cache, activity, results, units, end):
                 orders[u] = order, prize
         cur.execute("""select a.user_id, w.points, l.event_id from account a join wallet w using(user_id)
                     join ledger l on a.user_id=l.user_id and a.activity_id=l.activity_id
-                    join outbox b on b.event_id=l.event_id and b.sent=true
+                    join outbox b on b.event_id=l.event_id and b.status='CONSUMED'
                     where a.activity_id=%s and a.tickets=0 and a.used_total=1 and a.completed=1
                     and l.points_delta=w.points and l.kind='AWARD'""", activity)
         balances.update({u: (points, event) for u, points, event in cur.fetchall()})

@@ -16,18 +16,47 @@ Java 17 · Spring Boot 3.4 · MyBatis · MySQL 8 · Redis · RabbitMQ · ZooKeep
 
 ```shell
 mvn -s maven-settings.xml package
-java -jar target/growth-platform-2.0.0.jar
+java -jar growth-app/target/growth-app-2.0.0.jar
 ```
 
-另开 PowerShell 执行 `./scripts/smoke.ps1`。脚本生成独立用户，签到后等积分到账，重复兑换、重复抽奖，检查事件、订单和最终余额。项目自带的 Maven 设置指向 HTTPS Maven Central，可按本地镜像情况省略。
+另开 PowerShell 执行 `./scripts/smoke.ps1`。脚本生成独立用户，签到后检查积分余额，重复兑换、重复抽奖，检查事件、订单和最终余额。项目自带的 Maven 设置指向 HTTPS Maven Central，可按本地镜像情况省略。
+
+## 代码组织
+
+入口为 [GrowthApplication](growth-app/src/main/java/io/growth/GrowthApplication.java)。根目录的 Maven 父工程统一管理版本并聚合构建。只有 `growth-app` 打包为可执行的 Spring Boot JAR。
+
+| Maven 子模块 | 职责 |
+| --- | --- |
+| `growth-app` | 启动入口、环境配置、建表与演示资源、集成测试 |
+| `growth-activity` | 活动、抽奖、库存与恢复任务 |
+| `growth-award` | 奖品快照和发奖 |
+| `growth-behavior` | 签到及行为激励 |
+| `growth-wallet` | 积分账户和流水 |
+| `growth-messaging` | 事件持久化、投递与消费 |
+| `growth-infrastructure` | 分片路由、建表组件和限流 |
+| `growth-shared` | 事件契约、异常与通用 HTTP 处理 |
+
+在根目录执行 `mvn -s maven-settings.xml clean verify` 验证所有模块。业务模块内部按职责组织 Java 包。
+
+| 包 | 职责 |
+| --- | --- |
+| `interfaces` | 处理 HTTP 请求、参数和响应 |
+| `application` | 协调业务用例、事务与事件 |
+| `domain` | 定义业务规则、模型及仓储接口 |
+| 业务包内的 `infrastructure` | 实现 JDBC 仓储、库存访问和恢复任务 |
+| 根包下的 `infrastructure` | 提供分片路由、消息投递和限流 |
+| `shared` | 定义事件、业务异常与通用 HTTP 处理 |
+
+启动时从 [db/schema](growth-app/src/main/resources/db/schema) 建表，演示数据放在 [db/demo](growth-app/src/main/resources/db/demo)。仅支持空库或结构已匹配的数据库，不提供旧库升级脚本。
 
 ## 业务模块
 
-- [用户行为激励](src/main/java/io/growth/behavior/BehaviorRewards.java) 按平台规则校验行为、限制次数并生成奖励事件。签到面向用户开放，其他行为仅供可信业务调用。
-- [积分账户](src/main/java/io/growth/wallet/PointsWallet.java) 管理用户唯一的钱包、积分收支和流水。
-- [抽奖活动](src/main/java/io/growth/activity) 管理兑换、次数、奖池和发奖。各活动独立计次，共享平台积分。
+- [用户行为激励](growth-behavior/src/main/java/io/growth/behavior/application/BehaviorRewards.java) 按平台规则校验行为、限制次数并生成奖励事件。签到面向用户开放，其他行为仅供可信业务调用。
+- [积分账户](growth-wallet/src/main/java/io/growth/wallet/application/PointsWallet.java) 管理用户唯一的钱包、积分收支和流水。
+- [抽奖活动](growth-activity/src/main/java/io/growth/activity) 管理兑换、次数、奖池和抽奖结算。各活动独立计次，共享平台积分。
+- [奖品发放](growth-award/src/main/java/io/growth/award/application/AwardDispatcher.java) 按中奖快照分发奖励，记录处理状态。
 
-旧版 MySQL 升级及规则初始化见[联调手册](docs/live.md)。原活动路径下的签到接口已移除，积分余额请从平台钱包查询。
+MySQL 建库及规则初始化见[联调手册](docs/live.md)。原活动路径下的签到接口已移除，积分余额请从平台钱包查询。
 
 ## HTTP 接口
 
@@ -37,31 +66,31 @@ java -jar target/growth-platform-2.0.0.jar
 | --- | --- | --- |
 | POST | /users/alice/checkin | 全平台每个上海自然日签到一次，演示奖励 20 积分，返回事件 ID |
 | GET | /users/alice/wallet | 查询平台积分余额 points |
-| POST | /activities/1/users/alice/exchange | 传 Idempotency-Key，扣 10 积分，异步发 3 次抽奖机会 |
+| POST | /activities/1/users/alice/exchange | 传 Idempotency-Key，同一事务扣 10 积分并增加 3 次抽奖机会 |
 | POST | /activities/1/users/alice/draw | 传 Idempotency-Key，返回订单、奖池、活动奖品 ID 和标题 |
 | GET | /activities/1/users/alice/awards/{orderId} | 查询本活动下本人订单的奖品类型、实际发放值和状态 |
 | GET | /activities/1/users/alice | 返回 tickets、used、completed |
 
-签到、兑换、发奖通过事件入账。收到事件 ID 后查询余额确认到账。抽奖接口返回的中奖结果先于积分发放。余额不足、次数耗尽和活动关闭返回 409，黑名单返回 403，限流返回 429，降级返回 503。
+签到与兑换成功返回时已到账，返回的事件 ID 对应流水。抽奖结算后异步发奖，到账状态以发奖记录为准。已有 MySQL 用户库请先按[消息表升级和运维说明](docs/live.md#消息表升级与运维)迁移。余额不足、次数耗尽和活动关闭返回 409，黑名单返回 403，限流返回 429，降级返回 503。
 
 ## 演示活动
 
-[demo.sql](src/main/resources/demo.sql) 的活动 1 每日可抽 30 次、每月 300 次、累计 1000 次。账户余额满 100 积分进入二分奖池，其他用户进入查表奖池。5 积分奖和 100 积分奖共享各自的活动库存。100 积分奖要求此前完成两次抽奖，未解锁或库存不足时发 1 积分。中奖判断使用扣次事务中的快照。
+[demo.sql](growth-app/src/main/resources/db/demo/demo.sql) 的活动 1 每日可抽 30 次、每月 300 次、累计 1000 次。账户余额满 100 积分进入二分奖池，其他用户进入查表奖池。5 积分奖和 100 积分奖共享各自的活动库存。100 积分奖要求此前完成两次抽奖，未解锁或库存不足时发 1 积分。中奖判断使用扣次事务中的快照。
 
-[多奖品演示](src/main/resources/rewards-demo.sql) 提供两个额外活动。
+[多奖品演示](growth-app/src/main/resources/db/demo/rewards-demo.sql) 提供两个额外活动。
 
 - 活动 2 每天前两次发 1 积分，第 3 次起获得 10 元优惠券，库存用完回退到 1 积分。启动应用后执行 `./scripts/smoke.ps1 -Coupon` 即可验证。
 - 活动 3 包含随机积分、额外抽奖次数、7 天会员和纪念杯。纪念杯从当日第 3 次起才有资格获得，仍需命中权重并有库存。
 
-两种门槛分别使用累计已完成次数和当日扣次序号。详见[发奖流程与旧库升级](docs/rewards.md)。
+两种门槛分别使用累计已完成次数和当日扣次序号。详见[发奖流程](docs/rewards.md)。
 
 ## 阅读顺序
 
-1. [抽奖模板](src/main/java/io/growth/domain/DrawTemplate.java) 固定受理、决策、结算顺序。
-2. [活动模型](src/main/java/io/growth/domain/Campaign.java) 与 [概率算法](src/main/java/io/growth/domain/Lottery.java) 只依赖 JDK。
-3. [账户事务](src/main/java/io/growth/infra/JdbcAccounts.java) 和 [分片组件](src/main/java/io/growth/infra/Shards.java) 管理写入边界。
-4. [恢复任务](src/main/java/io/growth/infra/Recovery.java)、[消息投递](src/main/java/io/growth/infra/Delivery.java) 与 [库存同步](src/main/java/io/growth/infra/StockSync.java) 处理异步一致性。
-5. [本地测试](src/test/java/io/growth/PlatformTest.java) 和 [中间件测试](src/test/java/io/growth/MiddlewareTest.java) 提供可执行的故障样例。
+1. [抽奖模板](growth-activity/src/main/java/io/growth/activity/domain/DrawTemplate.java) 固定受理、决策、结算顺序。
+2. [活动模型](growth-activity/src/main/java/io/growth/activity/domain/Campaign.java) 与 [概率算法](growth-activity/src/main/java/io/growth/activity/domain/Lottery.java) 只依赖 JDK。
+3. [账户事务](growth-activity/src/main/java/io/growth/activity/infrastructure/persistence/JdbcAccounts.java) 和 [分片组件](growth-infrastructure/src/main/java/io/growth/infrastructure/datasource/Shards.java) 管理写入边界。
+4. [恢复任务](growth-activity/src/main/java/io/growth/activity/infrastructure/jobs/Recovery.java)、[消息投递](growth-messaging/src/main/java/io/growth/infrastructure/messaging/Delivery.java) 与 [库存同步](growth-activity/src/main/java/io/growth/activity/infrastructure/stock/StockSync.java) 处理异步一致性。
+5. [本地测试](growth-app/src/test/java/io/growth/integration) 和 [中间件测试](growth-app/src/test/java/io/growth/integration/MiddlewareTest.java) 提供可执行的故障样例。
 
 ## 使用边界
 

@@ -35,7 +35,7 @@
 - 独立 Python 进程开启 32 个闭环工作线程，复用 HTTP 连接。每版先预热 512 次，再执行三轮正式抽奖，最后用 512 个相同请求检验重放。每轮均等待库存、发奖和流水对齐后再开始下一轮。
 - 脚本预置每用户一张票，正式计时从放行线程开始，止于最后一个请求完成。只调用 POST draw。签到、兑换及用户准备时间单独排除。保留 Spring AOP，单机限流阈值设为 10,000，避免把拒绝计入成功吞吐。ZooKeeper 热切换由集成测试覆盖。
 - 每轮固定命中同一份活动库存，前 500 次成功预占获得 100 积分，其余 1,500 次获得 1 积分。逐笔核对返回值、8 张订单表、账户扣次、outbox、ledger、Redis 余量和 MySQL 同步凭据。每版 6,000 个订单，6,000 笔积分流水合计 154,500 积分，1,500 条有限奖扣减凭据，余票和有限奖余量均为 0。
-- 额外的 512 次同键重放在两个版本中均返回同一订单，各扣一次、入账一次。重放请求不计入正式吞吐。另用 32 个不同幂等键竞争同一账户的少量票，见 [并发回归测试](../src/test/java/io/growth/PlatformTest.java)。
+- 额外的 512 次同键重放在两个版本中均返回同一订单，各扣一次、入账一次。重放请求不计入正式吞吐。另用 32 个不同幂等键竞争同一账户的少量票，见 [并发回归测试](../growth-app/src/test/java/io/growth/integration/ActivityTest.java)。
 
 ## 面试时值得解释的取舍
 
@@ -65,7 +65,7 @@ $env:GROWTH_QPS='10000'
 $env:SPRING_DATA_REDIS_PORT='16389'
 $env:SPRING_RABBITMQ_PORT='15682'
 mvn -s maven-settings.xml package
-java -Xms512m -Xmx768m -jar target/growth-platform-2.0.0.jar --server.port=18087
+java -Xms512m -Xmx768m -jar growth-app/target/growth-app-2.0.0.jar --server.port=18087
 ```
 
 在第二个终端设置相同的 MYSQL_USER 和 MYSQL_PASSWORD。如启用 Redis 密码，两端配置 SPRING_DATA_REDIS_PASSWORD。等待应用启动后运行以下命令。
