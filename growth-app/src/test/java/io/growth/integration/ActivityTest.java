@@ -3,6 +3,9 @@ package io.growth.integration;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.growth.activity.application.DrawService;
+import io.growth.activity.domain.rule.RuleContext;
+import io.growth.activity.domain.rule.node.StockNode;
+import io.growth.activity.domain.rule.node.UnlockNode;
 import io.growth.activity.domain.Accounts;
 import io.growth.activity.domain.Campaign;
 import io.growth.activity.domain.DrawTemplate.*;
@@ -42,6 +45,23 @@ class ActivityTest {
     @Autowired StockSync sync;
 
     @Test
+    void sharesRuleNodesOnlyWithinOneActivity() {
+        var prizes = catalog.get(3).prizes();
+        var stockNode = assertInstanceOf(StockNode.class, prizes.get(302L).root());
+        var unlock = assertInstanceOf(UnlockNode.class, prizes.get(304L).root());
+        assertSame(stockNode, prizes.get(303L).root());
+        assertSame(stockNode, unlock.pass());
+        assertSame(stockNode.empty(), unlock.fail());
+        assertSame(prizes.get(301L).root(), unlock.fail());
+
+        var other = assertInstanceOf(UnlockNode.class, catalog.get(2).prizes().get(202L).root());
+        assertNotSame(unlock, other);
+        assertNotSame(stockNode, other.pass());
+        assertEquals(201, other.decide(new RuleContext(202, 5, 1, "early", stock)));
+        assertEquals(301, unlock.decide(new RuleContext(304, 5, 1, "early", stock)));
+    }
+
+    @Test
     void drawRules() {
         Campaign c = catalog.get(1);
         assertEquals(20, c.select(new Campaign.Player(false, 100), Instant.now()));
@@ -54,10 +74,10 @@ class ActivityTest {
         LocalStock inventory = new LocalStock();
         inventory.prepare(103, 1);
         var node = c.prizes().get(103L).root();
-        assertEquals(101, node.decide(new Campaign.Decision(103, 1, 1, "a", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
-        assertEquals(101, node.decide(new Campaign.Decision(103, 3, 1, "c", inventory)));
+        assertEquals(101, node.decide(new RuleContext(103, 1, 1, "a", inventory)));
+        assertEquals(103, node.decide(new RuleContext(103, 2, 1, "b", inventory)));
+        assertEquals(103, node.decide(new RuleContext(103, 2, 1, "b", inventory)));
+        assertEquals(101, node.decide(new RuleContext(103, 3, 1, "c", inventory)));
     }
 
     void fund(String user) {

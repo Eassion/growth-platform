@@ -4,6 +4,7 @@ import io.growth.activity.domain.Campaign.*;
 import io.growth.activity.domain.Campaign;
 import io.growth.activity.domain.Campaigns;
 import io.growth.activity.domain.Lottery;
+import io.growth.activity.domain.rule.*;
 import io.growth.award.domain.Reward;
 import io.growth.infrastructure.datasource.Shards;
 import io.growth.shared.exception.Failure;
@@ -22,42 +23,18 @@ public class Catalog implements Campaigns {
     private final JdbcTemplate sql;
     private final Stock stock;
     private final ObjectMapper mapper;
+    private final RuleTreeBuilder ruleTrees;
     private final Map<Long, Campaign> cache = new ConcurrentHashMap<>();
 
-    public Catalog(Shards shards, Stock stock, ObjectMapper mapper) {
+    public Catalog(Shards shards, Stock stock, ObjectMapper mapper, RuleTreeBuilder ruleTrees) {
         this.sql = shards.sql(0);
         this.stock = stock;
         this.mapper = mapper;
+        this.ruleTrees = ruleTrees;
     }
 
     public Campaign get(long id) {
         return cache.computeIfAbsent(id, this::load);
-    }
-
-    private record Row(String kind, long argument, Long pass, Long fail) {}
-
-    private Node compile(Long key, Map<Long, Row> rows, Set<Long> path, Set<Long> unlimited) {
-        if (key == null || !path.add(key) || path.size() > 32)
-            throw new IllegalArgumentException("invalid rule path " + path);
-        Row row = Objects.requireNonNull(rows.get(key), "missing node " + key);
-        Node node =
-                switch (row.kind) {
-                    case "UNLOCK", "DAILY_UNLOCK" ->
-                            new Unlock(
-                                    Math.toIntExact(row.argument),
-                                    row.kind.equals("DAILY_UNLOCK"),
-                                    compile(row.pass, rows, path, unlimited),
-                                    compile(row.fail, rows, path, unlimited));
-                    case "STOCK" -> new Reserve(compile(row.fail, rows, path, unlimited));
-                    case "FALLBACK" -> {
-                        if (!unlimited.contains(row.argument))
-                            throw new IllegalArgumentException("unsafe fallback");
-                        yield new Consolation(row.argument);
-                    }
-                    default -> throw new IllegalArgumentException(row.kind);
-                };
-        path.remove(key);
-        return node;
     }
 
     private long number(JsonNode config, String key) {
@@ -91,51 +68,46 @@ public class Catalog implements Campaigns {
     private Campaign load(long id) {
         if (sql.queryForObject("select count(*) from activity where id=?", Integer.class, id) == 0)
             throw new Failure("ACTIVITY_NOT_FOUND");
-        Map<Long, Row> nodes = new HashMap<>();
+        Map<Long, RuleConfig> nodes = new HashMap<>();
         sql.query(
                 "select * from rule_node where activity_id=?",
                 rs -> {
                     nodes.put(
                             rs.getLong("node_id"),
-                            new Row(
+                            new RuleConfig(
                                     rs.getString("kind"),
                                     rs.getLong("argument_value"),
                                     rs.getObject("pass_id", Long.class),
                                     rs.getObject("fail_id", Long.class)));
                 },
                 id);
-        Set<Long> unlimited =
-                new HashSet<>(
-                        sql.queryForList(
-                                "select id from activity_award where activity_id=? and"
-                                    + " initial_stock=-1",
-                                Long.class,
-                                id));
-        Map<Long, Prize> prizes = new HashMap<>();
-        sql.query(
+        record Award(long id, String title, Reward reward, int stock, int remaining, Long root) {}
+        Set<Long> unlimited = new HashSet<>();
+        List<Award> awards = sql.query(
                 """
                 select p.id,a.title,a.award_type,a.award_config,p.initial_stock,p.remaining,p.root_node
                 from activity_award p join award a on a.id=p.award_id where p.activity_id=?
                 """,
-                rs -> {
+                (rs, index) -> {
                     long pid = rs.getLong(1);
                     int count = rs.getInt("initial_stock");
                     Reward reward = parseReward(rs.getString("award_type"), rs.getString("award_config"));
-                    if (count < -1 || (count == -1 && (reward.type() != Reward.Type.CREDIT
-                            || rs.getObject("root_node") != null)))
+                    Long root = rs.getObject("root_node", Long.class);
+                    if (count < -1 || (count == -1 && reward.type() != Reward.Type.CREDIT))
                         throw new IllegalArgumentException("invalid unlimited reward " + pid);
-                    Node root =
-                            unlimited.contains(pid)
-                                    ? new Consolation(pid)
-                                    : compile(
-                                            rs.getObject("root_node", Long.class),
-                                            nodes,
-                                            new HashSet<>(),
-                                            unlimited);
-                    prizes.put(pid, new Prize(pid, rs.getString("title"), reward, count, root));
-                    if (count >= 0) stock.prepare(pid, rs.getInt("remaining"));
+                    if (count == -1) unlimited.add(pid);
+                    return new Award(pid, rs.getString("title"), reward, count, rs.getInt("remaining"), root);
                 },
                 id);
+        var trees = ruleTrees.forActivity(nodes, unlimited);
+        Map<Long, Prize> prizes = new HashMap<>();
+        for (Award award : awards) {
+            RuleNode root = trees.rootFor(award.id(), award.root());
+            prizes.put(award.id(), new Prize(award.id(), award.title(), award.reward(), award.stock(), root));
+        }
+        for (Award award : awards) {
+            if (award.stock() >= 0) stock.prepare(award.id(), award.remaining());
+        }
         Map<Long, Lottery> pools = new HashMap<>();
         sql.query(
                 "select pool_id,algorithm from activity_pool where activity_id=?",

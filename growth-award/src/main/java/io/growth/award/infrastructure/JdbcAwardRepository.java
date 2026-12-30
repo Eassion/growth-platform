@@ -8,6 +8,10 @@ import io.growth.shared.event.Event;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+
 @Repository
 public class JdbcAwardRepository implements AwardRepository {
     private final JdbcTemplate sql;
@@ -26,22 +30,34 @@ public class JdbcAwardRepository implements AwardRepository {
                 """, id, order, user, activity, prize, title, type.name(), value);
     }
 
+    private static Award readAward(ResultSet r) throws SQLException {
+        return new Award(r.getString("order_id"), r.getLong("prize_id"), r.getString("title"),
+                Type.valueOf(r.getString("award_type")), r.getLong("award_value"), r.getString("status"));
+    }
+
+    @Override
+    public List<HistoryEntry> recent(String user) {
+        return sql.query("""
+                select * from award_record where user_id=?
+                order by created_at desc, order_id desc limit 50
+                """, (r, i) -> new HistoryEntry(r.getLong("activity_id"),
+                r.getTimestamp("created_at").toLocalDateTime(), readAward(r)), user);
+    }
+
     private static final String COLUMNS =
             "select order_id,prize_id,title,award_type,award_value,status from award_record ";
 
     @Override
     public Award find(String user, long activity, String order) {
         return sql.query(COLUMNS + "where user_id=? and activity_id=? and order_id=?",
-                r -> r.next() ? new Award(r.getString(1), r.getLong(2), r.getString(3),
-                        Type.valueOf(r.getString(4)), r.getLong(5), r.getString(6)) : null,
+                r -> r.next() ? readAward(r) : null,
                 user, activity, order);
     }
 
     @Override
     public Award lock(Event event) {
         return sql.queryForObject(COLUMNS + "where event_id=? and user_id=? and activity_id=? for update",
-                (r, i) -> new Award(r.getString(1), r.getLong(2), r.getString(3),
-                        Type.valueOf(r.getString(4)), r.getLong(5), r.getString(6)),
+                (r, i) -> readAward(r),
                 event.id(), event.user(), event.activity());
     }
 

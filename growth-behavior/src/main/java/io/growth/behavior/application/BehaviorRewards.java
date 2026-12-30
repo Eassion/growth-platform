@@ -29,6 +29,12 @@ public class BehaviorRewards {
     }
 
     @Routed
+    public boolean checkedInToday(String user) {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        return records.count(user, "CHECK_IN", today) > 0;
+    }
+
+    @Routed
     public String checkin(String user) {
         return reward(user, "CHECK_IN", null);
     }

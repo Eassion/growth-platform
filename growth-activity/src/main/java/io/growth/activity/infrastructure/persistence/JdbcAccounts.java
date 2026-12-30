@@ -7,6 +7,7 @@ import io.growth.activity.domain.Campaign.*;
 import io.growth.activity.domain.Campaign;
 import io.growth.activity.domain.DrawTemplate.*;
 import io.growth.award.domain.Award;
+import io.growth.award.domain.AwardRepository.HistoryEntry;
 import io.growth.award.domain.AwardRepository;
 import io.growth.award.domain.Reward;
 import io.growth.infrastructure.datasource.Routed;
@@ -154,6 +155,11 @@ public class JdbcAccounts implements Accounts {
                     events.enqueue(new Event(id, user, activity, "AWARD", credits));
                     return prize.id();
                 });
+    }
+
+    @Routed
+    public List<HistoryEntry> recentAwards(String user) {
+        return awards.recent(user);
     }
 
     @Routed

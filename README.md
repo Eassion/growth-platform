@@ -19,6 +19,10 @@ mvn -s maven-settings.xml package
 java -jar growth-app/target/growth-app-2.0.0.jar
 ```
 
+启动后打开 [幸运大转盘](http://127.0.0.1:8080/)。默认用户为 `alice`，点击右上角头像可切换演示用户。先签到领取 20 积分，再选择奖池，用 10 积分兑换 3 次抽奖机会。点击转盘中央抽奖，打开「我的奖品」查看最近 50 条中奖记录和发放状态。
+
+[前端源码](growth-app/src/main/resources/static) 随 Spring Boot 打包，无需 Node.js 或单独启动前端服务。页面按内置演示活动配置奖品、文案和兑换价格，默认展示活动 3。若修改活动配置，请同步更新页面。抽奖结果、余额和奖品记录以服务端为准。
+
 另开 PowerShell 执行 `./scripts/smoke.ps1`。脚本生成独立用户，签到后检查积分余额，重复兑换、重复抽奖，检查事件、订单和最终余额。项目自带的 Maven 设置指向 HTTPS Maven Central，可按本地镜像情况省略。
 
 ## 代码组织
@@ -64,6 +68,8 @@ MySQL 建库及规则初始化见[联调手册](docs/live.md)。原活动路径�
 
 | 方法 | 路径 | 业务结果 |
 | --- | --- | --- |
+| GET | /users/alice/checkin | 返回上海当日签到状态 checkedIn |
+| GET | /users/alice/awards | 返回用户跨活动最近 50 条奖品记录，含活动 ID、创建时间与奖品详情 |
 | POST | /users/alice/checkin | 全平台每个上海自然日签到一次，演示奖励 20 积分，返回事件 ID |
 | GET | /users/alice/wallet | 查询平台积分余额 points |
 | POST | /activities/1/users/alice/exchange | 传 Idempotency-Key，同一事务扣 10 积分并增加 3 次抽奖机会 |

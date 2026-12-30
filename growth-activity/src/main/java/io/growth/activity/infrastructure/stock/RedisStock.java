@@ -56,13 +56,13 @@ public class RedisStock implements Stock {
         return result == 1;
     }
 
-    public List<String> due() {
+    public List<String> due(int limit) {
         return List.copyOf(
                 redis.opsForZSet()
-                        .rangeByScore(prefix + "due", 0, System.currentTimeMillis(), 0, 256));
+                        .rangeByScore(prefix + "due", 0, System.currentTimeMillis(), 0, limit));
     }
 
-    public void acknowledge(String item) {
-        redis.opsForZSet().remove(prefix + "due", item);
+    public void acknowledge(List<String> items) {
+        if (!items.isEmpty()) redis.opsForZSet().remove(prefix + "due", items.toArray());
     }
 }

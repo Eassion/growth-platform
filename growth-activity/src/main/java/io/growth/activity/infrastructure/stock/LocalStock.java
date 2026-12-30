@@ -29,11 +29,11 @@ public class LocalStock implements Stock {
                 });
     }
 
-    public synchronized List<String> due() {
-        return pending.stream().limit(256).toList();
+    public synchronized List<String> due(int limit) {
+        return pending.stream().limit(limit).toList();
     }
 
-    public synchronized void acknowledge(String item) {
-        pending.remove(item);
+    public synchronized void acknowledge(List<String> items) {
+        items.forEach(pending::remove);
     }
 }

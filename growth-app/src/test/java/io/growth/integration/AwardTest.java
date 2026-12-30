@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import io.growth.activity.application.DrawService;
+import io.growth.activity.domain.rule.RuleContext;
 import io.growth.activity.domain.Accounts;
 import io.growth.activity.domain.Campaign;
 import io.growth.activity.domain.DrawTemplate.*;
@@ -38,6 +39,26 @@ class AwardTest {
     @Autowired MockMvc http;
 
     @Test
+    void playerQueriesAreScopedToTheCurrentUser() throws Exception {
+        String user = "arcade";
+        String path = "/users/" + user;
+        http.perform(get(path + "/checkin")).andExpect(jsonPath("$.checkedIn").value(false));
+        rewards.checkin(user);
+        http.perform(get(path + "/checkin")).andExpect(jsonPath("$.checkedIn").value(true));
+        accounts.exchange(user, catalog.get(3), "pack");
+        var result = draws.draw(new Request(user, 3, "spin"));
+        http.perform(get(path + "/awards")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].activity").value(3))
+                .andExpect(jsonPath("$[0].createdAt").isString())
+                .andExpect(jsonPath("$[0].award.orderId").value(result.orderId()))
+                .andExpect(jsonPath("$[0].award.status").value("PENDING"));
+        recovery.publish();
+        http.perform(get(path + "/awards")).andExpect(jsonPath("$[0].award.status").value("ISSUED"));
+        http.perform(get("/users/other-player/awards")).andExpect(jsonPath("$").isEmpty());
+        http.perform(get("/users/INVALID/checkin")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void dailyUnlockUsesThePersistedOrdinalEvenOnRecovery() throws Exception {
         String user = "daily";
         Campaign campaign = catalog.get(2);
@@ -67,7 +88,7 @@ class AwardTest {
         var empty = new LocalStock();
         empty.prepare(202, 0);
         assertEquals(201, campaign.prizes().get(202L).root()
-                .decide(new Campaign.Decision(202, 9, 3, "empty", empty)));
+                .decide(new RuleContext(202, 9, 3, "empty", empty)));
     }
 
     @Test
