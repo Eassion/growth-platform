@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#76d6ff">
+  <title>幸运大转盘 · 星愿街机厅</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="game.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <strong class="brand"><img data-art="star" alt="">星愿街机厅</strong>
+      <nav>
+        <button id="sound" aria-label="开启音效"></button>
+        <button id="rules"><img data-art="book" alt="">活动规则</button>
+        <button id="awards"><img data-art="gift" alt="">我的奖品</button>
+        <button id="profile" title="切换用户">
+          <span class="avatar"><img data-art="cat" alt=""></span>
+          <b id="name">alice</b><i class="chevron"></i>
+        </button>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <canvas id="landscape" aria-hidden="true"></canvas>
+    <div class="stage">
+      <h1><img data-art="wing" alt=""><span>幸运大转盘</span><img data-art="wing" alt=""></h1>
+      <div class="pools" role="group" aria-label="切换抽奖活动">
+        <button data-pool="3" aria-pressed="true"><img data-art="gift" alt="">惊喜奖池</button>
+        <button data-pool="1" aria-pressed="false"><img data-art="coin" alt="">积分奖池</button>
+        <button data-pool="2" aria-pressed="false"><img data-art="coupon" alt="">优惠券池</button>
+      </div>
+      <div class="play">
+        <div class="machine">
+          <div class="stand"></div>
+          <div class="wheel">
+            <div id="lights"></div>
+            <div id="disc"></div>
+            <button id="spin" aria-label="开始抽奖"><strong>GO!</strong><span>点击抽奖</span></button>
+            <svg class="pointer" viewBox="0 0 60 72" aria-hidden="true">
+              <path d="M6 30 A25 25 0 1 1 54 30 L33 67 Q30 71 27 67Z" fill="#fb9821" stroke="#212340" stroke-width="5"/>
+              <path d="M10 28 A21 21 0 1 1 50 28 L30 58Z" fill="#ffda41"/>
+              <path d="M15 20Q19 8 33 9" stroke="#fffcc3" stroke-linecap="round" stroke-width="5" fill="none"/>
+              <circle cx="30" cy="26" r="10" fill="#ff5451" stroke="#822d36" stroke-width="4"/>
+            </svg>
+          </div>
+        </div>
+        <section class="panel frame" aria-labelledby="panel-title">
+          <img class="mascot" data-art="cat" alt="">
+          <div class="panel-head">
+            <h2 id="panel-title"><img data-art="pad" alt="">玩家面板</h2>
+            <button id="refresh" aria-label="刷新数据" title="刷新数据">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 4v6h-6M3 20v-6h6M21 10A9 9 0 0 0 5 6M3 14a9 9 0 0 0 16 4"/>
+              </svg>
+            </button>
+          </div>
+          <div class="panel-body">
+            <div class="balance"><img data-art="coin" alt="">我的积分<b id="points">–</b></div>
+            <div class="balance"><img data-art="ticket" alt="">剩余次数<b id="tickets">–</b></div>
+            <div class="actions">
+              <button class="action yellow" id="checkin"><img data-art="calendar" alt=""><span>每日签到</span><small>+20 积分</small></button>
+              <button class="action mint" id="exchange"><img data-art="swap" alt=""><span>兑换次数</span><small>10 积分 / 3 次</small></button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog class="frame" aria-labelledby="dialog-title">
+    <div class="panel-head">
+      <h2 id="dialog-title"></h2>
+      <button id="close" aria-label="关闭">×</button>
+    </div>
+    <div id="content"></div>
+  </dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

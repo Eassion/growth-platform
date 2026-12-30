@@ -11,6 +11,9 @@ import io.growth.wallet.PointsWallet;
 import io.growth.domain.*;
 import io.growth.domain.DrawTemplate.*;
 import io.growth.infra.*;
+import io.growth.rule.RuleContext;
+import io.growth.rule.node.StockNode;
+import io.growth.rule.node.UnlockNode;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,10 +74,10 @@ class PlatformTest {
         LocalStock inventory = new LocalStock();
         inventory.prepare(103, 1);
         var node = c.prizes().get(103L).root();
-        assertEquals(101, node.decide(new Campaign.Decision(103, 1, 1, "a", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
-        assertEquals(103, node.decide(new Campaign.Decision(103, 2, 1, "b", inventory)));
-        assertEquals(101, node.decide(new Campaign.Decision(103, 3, 1, "c", inventory)));
+        assertEquals(101, node.decide(new RuleContext(103, 1, 1, "a", inventory)));
+        assertEquals(103, node.decide(new RuleContext(103, 2, 1, "b", inventory)));
+        assertEquals(103, node.decide(new RuleContext(103, 2, 1, "b", inventory)));
+        assertEquals(101, node.decide(new RuleContext(103, 3, 1, "c", inventory)));
     }
 
     @Test
@@ -96,6 +99,28 @@ class PlatformTest {
         assertEquals(0, wallets.balance(user));
         assertEquals(3, accounts.balance(user, 1).tickets());
         assertEquals(3, accounts.balance(user, 2).tickets());
+    }
+
+    @Test
+    void playerQueriesAreScopedToTheCurrentUser() throws Exception {
+        String user = "arcade";
+        String path = "/users/" + user;
+        http.perform(get(path + "/checkin")).andExpect(jsonPath("$.checkedIn").value(false));
+        rewards.checkin(user);
+        http.perform(get(path + "/checkin")).andExpect(jsonPath("$.checkedIn").value(true));
+        recovery.publish();
+        accounts.exchange(user, catalog.get(3), "pack");
+        recovery.publish();
+        var result = draws.draw(new Request(user, 3, "spin"));
+        http.perform(get(path + "/awards")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].activity").value(3))
+                .andExpect(jsonPath("$[0].createdAt").isString())
+                .andExpect(jsonPath("$[0].award.orderId").value(result.orderId()))
+                .andExpect(jsonPath("$[0].award.status").value("PENDING"));
+        recovery.publish();
+        http.perform(get(path + "/awards")).andExpect(jsonPath("$[0].award.status").value("ISSUED"));
+        http.perform(get("/users/other-player/awards")).andExpect(jsonPath("$").isEmpty());
+        http.perform(get("/users/INVALID/checkin")).andExpect(status().isBadRequest());
     }
 
     @Test
@@ -376,6 +401,23 @@ class PlatformTest {
     }
 
     @Test
+    void sharesRuleNodesOnlyWithinOneActivity() {
+        var prizes = catalog.get(3).prizes();
+        var stockNode = assertInstanceOf(StockNode.class, prizes.get(302L).root());
+        var unlock = assertInstanceOf(UnlockNode.class, prizes.get(304L).root());
+        assertSame(stockNode, prizes.get(303L).root());
+        assertSame(stockNode, unlock.pass());
+        assertSame(stockNode.empty(), unlock.fail());
+        assertSame(prizes.get(301L).root(), unlock.fail());
+
+        var other = assertInstanceOf(UnlockNode.class, catalog.get(2).prizes().get(202L).root());
+        assertNotSame(unlock, other);
+        assertNotSame(stockNode, other.pass());
+        assertEquals(201, other.decide(new RuleContext(202, 5, 1, "early", stock)));
+        assertEquals(301, unlock.decide(new RuleContext(304, 5, 1, "early", stock)));
+    }
+
+    @Test
     void rejectsCycles() {
         var db = shards.sql(0);
         db.update(
@@ -419,7 +461,7 @@ class PlatformTest {
         var empty = new LocalStock();
         empty.prepare(202, 0);
         assertEquals(201, campaign.prizes().get(202L).root()
-                .decide(new Campaign.Decision(202, 9, 3, "empty", empty)));
+                .decide(new RuleContext(202, 9, 3, "empty", empty)));
     }
 
     @Test

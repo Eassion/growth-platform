@@ -58,7 +58,24 @@ sequenceDiagram
 
 ## 规则与算法
 
-[Catalog](../src/main/java/io/growth/infra/Catalog.java) 先装配过滤器，再按优先级装配奖池选择器。工厂将 BLACKLIST、MIN_POINTS、POINTS_POOL、DEFAULT 解释为责任链节点。最后一条选择规则必须是 DEFAULT。规则树的两条分支与节点同表，编译时拒绝环、缺失节点、深度超过 32 或库存有限的兜底奖。UNLOCK 比较此前完成次数，DAILY_UNLOCK 比较当日序号，STOCK 执行原子预占，FALLBACK 直接返回无限积分奖。
+[Catalog](../src/main/java/io/growth/infra/Catalog.java) 先装配过滤器，再按优先级装配奖池选择器。工厂将 BLACKLIST、MIN_POINTS、POINTS_POOL、DEFAULT 解释为责任链节点。最后一条选择规则必须是 DEFAULT。
+
+### 抽奖后的规则树
+
+加载活动时，`Catalog` 读取 `rule_node` 和奖品配置，校验无限库存奖只能是积分奖。每个活动单独创建一次 [RuleTreeBuilder](../src/main/java/io/growth/rule/RuleTreeBuilder.java) 构建会话。所有奖品按 `node_id` 复用已构建的节点，跨活动隔离。构建时拒绝环、缺失节点、未知类型和非法兜底奖。复用子树时将其高度计入路径，整条路径最多 32 个节点。
+
+以活动 3 为例，奖品 302、303 的根节点和 304 解锁成功后的分支共用同一个 `STOCK` 节点。抽奖时从 `RuleContext` 读取候选奖品、订单号和次数，节点本身不保存用户状态。
+
+| 类型 | 执行逻辑 |
+| --- | --- |
+| UNLOCK | 此前已完成次数达到门槛时走 pass，否则走 fail |
+| DAILY_UNLOCK | 本次抽奖的当日序号达到门槛时走 pass，否则走 fail |
+| STOCK | 原子预占成功时返回候选奖品，库存不足时走 fail |
+| FALLBACK | 返回本活动配置的无限库存积分奖 |
+
+新增节点时实现 [RuleNodeFactory](../src/main/java/io/growth/rule/RuleNodeFactory.java)，标注 `@Component`，用 `kinds()` 声明支持的类型，在 `create()` 中校验参数和分支并返回不可变节点。Spring 自动注入所有工厂，同一类型重复注册会导致启动失败。
+
+### 抽奖算法
 
 设奖品数为 n，正整数权重之和为 W，所有权重的最大公约数为 g。令 S = W / g。原始票号范围为 [0,W)，W 必须能用正 int 表示。
 

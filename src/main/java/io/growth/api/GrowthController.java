@@ -10,6 +10,7 @@ import io.growth.infra.*;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -49,6 +50,16 @@ public class GrowthController {
     @GetMapping("/users/{user}/wallet")
     public Map<String, Long> wallet(@PathVariable String user) {
         return Map.of("points", wallets.balance(valid(user)));
+    }
+
+    @GetMapping("/users/{user}/awards")
+    public List<Accounts.HistoryEntry> recentAwards(@PathVariable String user) {
+        return accounts.recentAwards(valid(user));
+    }
+
+    @GetMapping("/users/{user}/checkin")
+    public Map<String, Boolean> checkinStatus(@PathVariable String user) {
+        return Map.of("checkedIn", rewards.checkedInToday(valid(user)));
     }
 
     @PostMapping("/users/{user}/checkin")

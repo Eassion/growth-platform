@@ -154,6 +154,15 @@ public class JdbcAccounts implements Accounts {
     }
 
     @Routed
+    public List<HistoryEntry> recentAwards(String user) {
+        return sql.query("""
+                select * from award_record where user_id=?
+                order by created_at desc, order_id desc limit 50
+                """, (r, i) -> new HistoryEntry(r.getLong("activity_id"),
+                r.getTimestamp("created_at").toLocalDateTime(), AwardDispatcher.readAward(r)), user);
+    }
+
+    @Routed
     public Award award(String user, long activity, String order) {
         Award result = dispatcher.find(user, activity, order);
         require(result != null, "AWARD_NOT_FOUND");

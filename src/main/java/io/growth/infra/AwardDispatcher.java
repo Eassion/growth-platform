@@ -8,6 +8,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Map;
 
 import static io.growth.domain.Failure.require;
@@ -37,20 +39,21 @@ public class AwardDispatcher {
                 Type.PHYSICAL, (e, v) -> "AWAITING_SHIPMENT");
     }
 
-    private static final String COLUMNS =
-            "select order_id,prize_id,title,award_type,award_value,status from award_record ";
+    static Award readAward(ResultSet r) throws SQLException {
+        return new Award(r.getString("order_id"), r.getLong("prize_id"), r.getString("title"),
+                Type.valueOf(r.getString("award_type")), r.getLong("award_value"), r.getString("status"));
+    }
 
     Award find(String user, long activity, String order) {
-        return sql.query(COLUMNS + "where user_id=? and activity_id=? and order_id=?",
-                r -> r.next() ? new Award(r.getString(1), r.getLong(2), r.getString(3),
-                        Type.valueOf(r.getString(4)), r.getLong(5), r.getString(6)) : null,
+        return sql.query("select * from award_record where user_id=? and activity_id=? and order_id=?",
+                r -> r.next() ? readAward(r) : null,
                 user, activity, order);
     }
 
     void dispatch(Event event) {
-        var award = sql.queryForObject(COLUMNS + "where event_id=? and user_id=? and activity_id=? for update",
-                (r, i) -> new Award(r.getString(1), r.getLong(2), r.getString(3),
-                        Type.valueOf(r.getString(4)), r.getLong(5), r.getString(6)),
+        var award = sql.queryForObject(
+                "select * from award_record where event_id=? and user_id=? and activity_id=? for update",
+                (r, i) -> readAward(r),
                 event.id(), event.user(), event.activity());
         if (!award.status().equals("PENDING")) return;
         String status = handlers.get(award.type()).grant(event, award.value());

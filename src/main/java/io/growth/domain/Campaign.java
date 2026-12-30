@@ -2,6 +2,9 @@ package io.growth.domain;
 
 import static io.growth.domain.Failure.require;
 
+import io.growth.rule.RuleContext;
+import io.growth.rule.RuleNode;
+
 import java.time.Instant;
 import java.util.*;
 
@@ -19,7 +22,7 @@ public record Campaign(
         Map<Long, Prize> prizes) {
     public record Player(boolean blocked, long points) {}
 
-    public record Prize(long id, String title, Reward reward, int stock, Node root) {}
+    public record Prize(long id, String title, Reward reward, int stock, RuleNode root) {}
 
     public interface Gate {
         Long select(Player player);
@@ -52,42 +55,11 @@ public record Campaign(
         throw new IllegalStateException("missing default pool");
     }
 
-    public interface Stock {
+    public interface Stock extends RuleContext.StockReservation {
         void prepare(long prize, int count);
-
-        boolean reserve(long prize, String order);
 
         List<String> due(int limit);
 
         void acknowledge(List<String> items);
-    }
-
-    public record Decision(long candidate, int completed, int dayDrawNo, String order, Stock stock) {}
-
-    public sealed interface Node permits Unlock, Reserve, Consolation {
-        long decide(Decision ctx);
-    }
-
-    public record Unlock(int minimum, boolean daily, Node pass, Node fail) implements Node {
-        public Unlock {
-            if (minimum < 1) throw new IllegalArgumentException("invalid unlock threshold");
-        }
-        public long decide(Decision ctx) {
-            int count = daily ? ctx.dayDrawNo : ctx.completed;
-            return (count >= minimum ? pass : fail).decide(ctx);
-        }
-    }
-
-    public record Reserve(Node empty) implements Node {
-        public long decide(Decision ctx) {
-            return ctx.stock.reserve(ctx.candidate, ctx.order) ? ctx.candidate : empty.decide(ctx);
-        }
-    }
-
-    // Leaves may only grant an unlimited, explicitly configured credits prize.
-    public record Consolation(long prize) implements Node {
-        public long decide(Decision ctx) {
-            return prize;
-        }
     }
 }

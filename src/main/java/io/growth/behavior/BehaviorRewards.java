@@ -35,6 +35,14 @@ public class BehaviorRewards {
     }
 
     @Routed
+    public boolean checkedInToday(String user) {
+        return sql.queryForObject("""
+                select count(*) from behavior_record
+                where user_id=? and behavior_code='CHECK_IN' and earned_on=?
+                """, Integer.class, user, LocalDate.now(ZoneId.of("Asia/Shanghai"))) > 0;
+    }
+
+    @Routed
     public String checkin(String user) {
         return reward(user, "CHECK_IN", null);
     }

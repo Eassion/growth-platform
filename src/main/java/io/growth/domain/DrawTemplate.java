@@ -2,6 +2,8 @@ package io.growth.domain;
 
 import static io.growth.domain.Campaign.*;
 
+import io.growth.rule.RuleContext;
+
 import java.time.Instant;
 
 public abstract class DrawTemplate {
@@ -31,7 +33,7 @@ public abstract class DrawTemplate {
                     candidate
                             .root()
                             .decide(
-                                    new Decision(
+                                    new RuleContext(
                                             order.candidate, order.completed, order.dayDrawNo, order.id, stock()));
             winner = finish(request, order, activity.prizes().get(selected));
         }
